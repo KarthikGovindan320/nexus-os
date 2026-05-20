@@ -4,6 +4,8 @@
 
 **Live demo:** https://nexus-os-639026421453.asia-south1.run.app *(click **Try Live Demo** on `/login` to explore the seeded **Acme Engineering** workspace — changes stay local in your browser session)*
 
+![NexusOS collaborative workspace dashboard](docs/workspace.jpg)
+
 NexusOS unifies the tools engineering teams usually split across Notion, Linear, Miro, Loom, and workflow builders into one cohesive platform backed by a Go 1.25 API, WebSockets, PostgreSQL, Redis, MinIO, local Ollama / Whisper AI, and a Manifest V3 Chrome Extension.
 
 ## Try it in a minute
