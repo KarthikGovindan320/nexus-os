@@ -1,0 +1,12 @@
+.git
+.github
+backend
+extension
+nginx
+docker-compose.yml
+README.md
+frontend/node_modules
+frontend/.next
+frontend/.env*
+frontend/coverage
+frontend/*.tsbuildinfo

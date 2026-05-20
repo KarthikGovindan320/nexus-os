@@ -1,0 +1,15 @@
+# What `gcloud run deploy --source .` excludes from Cloud Build upload.
+.gcloudignore
+.git
+.gitignore
+.github
+.env*
+!.env.example
+backend
+extension
+nginx
+docker-compose.yml
+frontend/node_modules
+frontend/.next
+frontend/coverage
+frontend/tsconfig.tsbuildinfo

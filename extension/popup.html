@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=360" />
+  <title>NexusOS Meet Recorder</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="logo">N</div>
+      <div>
+        <h1>NexusOS Recorder</h1>
+        <p class="subtitle">Google Meet Recording</p>
+      </div>
+    </div>
+
+    <div class="status-bar" id="status-bar">
+      <span class="status-dot" id="status-dot"></span>
+      <span id="status-text">Ready</span>
+      <span id="timer" class="timer"></span>
+    </div>
+
+    <div class="controls">
+      <button id="btn-record" class="btn record">
+        <span class="rec-icon"></span> Start Recording
+      </button>
+      <button id="btn-stop" class="btn stop" disabled>
+        Stop &amp; Download
+      </button>
+    </div>
+
+    <div class="meta-info" id="meta-info">
+      <span id="event-count">0 events captured</span>
+    </div>
+
+    <div class="hint" id="hint-ready">
+      Open a Google Meet tab, then click <strong>Start Recording</strong>.<br/>
+      When done, click <strong>Stop &amp; Download</strong> — you'll get an audio file and a metadata file.<br/>
+      Upload both in NexusOS under the meeting you want.
+    </div>
+
+    <div class="hint success" id="hint-done" style="display: none">
+      Recording saved! Upload the <code>.webm</code> and <code>.json</code> files to your meeting in NexusOS.
+    </div>
+
+    <div id="error-section" style="display: none">
+      <div class="error" id="error-msg"></div>
+    </div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
