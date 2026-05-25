@@ -105,7 +105,9 @@ func (n *NullableJSON) Scan(src interface{}) error {
 	}
 	switch v := src.(type) {
 	case []byte:
-		*n = NullableJSON(v)
+		cp := make([]byte, len(v))
+		copy(cp, v)
+		*n = NullableJSON(cp)
 	case string:
 		*n = NullableJSON(v)
 	default:
@@ -115,14 +117,14 @@ func (n *NullableJSON) Scan(src interface{}) error {
 }
 
 func (n NullableJSON) Value() (driver.Value, error) {
-	if n == nil {
+	if len(n) == 0 {
 		return nil, nil
 	}
 	return []byte(n), nil
 }
 
 func (n NullableJSON) MarshalJSON() ([]byte, error) {
-	if n == nil {
+	if len(n) == 0 {
 		return []byte("null"), nil
 	}
 	return []byte(n), nil
