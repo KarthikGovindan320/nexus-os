@@ -35,7 +35,7 @@ func New(db *sqlx.DB, rdb *redis.Client, mc *minio.Client, hub *ws.Hub, jwt *aut
 	if cfg.ClaudeCodeEnabled {
 		cc = claudecode.NewClient(cfg.ClaudeCodeBinaryPath, cfg.ClaudeCodeProjectDir, cfg.DatabaseURL, cfg.ClaudeCodeMaxTurnMs, logger)
 	}
-	return &Handler{
+	h := &Handler{
 		db:          db,
 		redis:       rdb,
 		minio:       mc,
@@ -48,4 +48,8 @@ func New(db *sqlx.DB, rdb *redis.Client, mc *minio.Client, hub *ws.Hub, jwt *aut
 		transcriber: transcribe.NewService(cfg.WhisperBinaryPath, cfg.WhisperModelPath, logger),
 		gcal:        gcal.NewService(cfg, db, logger),
 	}
+	if hub != nil && db != nil {
+		hub.SetAuthorizer(h.authorizeWSRoom)
+	}
+	return h
 }

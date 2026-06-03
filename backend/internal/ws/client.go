@@ -23,6 +23,7 @@ type Client struct {
 	send      chan *RoomMessage
 	userID    uuid.UUID
 	rooms     []string
+	closed    bool
 	logger    *slog.Logger
 	closeOnce sync.Once
 }
@@ -81,14 +82,23 @@ func (c *Client) ReadPump() {
 
 		switch msg.Type {
 		case "join_page", "join_room":
-			c.hub.JoinRoom(c, msg.Room)
+			if !c.hub.JoinRoom(c, msg.Room) {
+				c.logger.Warn("ws room join denied", "user_id", c.userID, "room", msg.Room)
+			}
 		case "leave_page", "leave_room":
 			c.hub.LeaveRoom(c, msg.Room)
 		case "ping":
 			resp, _ := json.Marshal(WSMessage{Type: "pong"})
-			c.conn.WriteMessage(websocket.TextMessage, resp)
+			c.hub.Send(c, &RoomMessage{
+				Data:    resp,
+				MsgType: websocket.TextMessage,
+			})
 		default:
 			if msg.Room != "" {
+				if !c.hub.IsInRoom(c, msg.Room) {
+					c.logger.Warn("ws broadcast denied: not in room", "user_id", c.userID, "room", msg.Room)
+					continue
+				}
 				c.hub.Broadcast(&RoomMessage{
 					Room:    msg.Room,
 					Data:    data,

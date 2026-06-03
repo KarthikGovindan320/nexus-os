@@ -1,13 +1,64 @@
 package handler
 
 import (
+	"context"
 	"net/http"
 	"strings"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"github.com/nexusos/backend/internal/middleware"
 	"github.com/nexusos/backend/internal/ws"
 )
+
+func (h *Handler) authorizeWSRoom(userID uuid.UUID, room string) bool {
+	if h.db == nil || userID == uuid.Nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	switch {
+	case strings.HasPrefix(room, "workspace:"):
+		wsUUID, err := uuid.Parse(strings.TrimPrefix(room, "workspace:"))
+		if err != nil {
+			return false
+		}
+		var exists bool
+		if err := h.db.GetContext(ctx, &exists,
+			`SELECT EXISTS(
+				SELECT 1 FROM workspace_members wm
+				JOIN workspaces w ON w.id = wm.workspace_id
+				WHERE wm.workspace_id = $1 AND wm.user_id = $2 AND w.is_archived = false
+			)`, wsUUID, userID,
+		); err != nil {
+			return false
+		}
+		return exists
+
+	case strings.HasPrefix(room, "page:"):
+		pageUUID, err := uuid.Parse(strings.TrimPrefix(room, "page:"))
+		if err != nil {
+			return false
+		}
+		var exists bool
+		if err := h.db.GetContext(ctx, &exists,
+			`SELECT EXISTS(
+				SELECT 1 FROM pages p
+				JOIN workspace_members wm ON wm.workspace_id = p.workspace_id
+				JOIN workspaces w ON w.id = p.workspace_id
+				WHERE p.id = $1 AND wm.user_id = $2 AND p.is_deleted = false AND w.is_archived = false
+			)`, pageUUID, userID,
+		); err != nil {
+			return false
+		}
+		return exists
+
+	default:
+		return false
+	}
+}
 
 func (h *Handler) checkWSOrigin(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
@@ -29,6 +80,21 @@ func (h *Handler) WebSocket() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		userID := middleware.GetUserID(r.Context())
 
+		var initialRoom string
+		if wsIDStr := strings.TrimSpace(r.URL.Query().Get("workspace_id")); wsIDStr != "" {
+			wsUUID, err := uuid.Parse(wsIDStr)
+			if err != nil {
+				Error(w, http.StatusBadRequest, "invalid workspace_id")
+				return
+			}
+			room := ws.WorkspaceRoom(wsUUID)
+			if !h.authorizeWSRoom(userID, room) {
+				Error(w, http.StatusForbidden, "not a member of this workspace")
+				return
+			}
+			initialRoom = room
+		}
+
 		upgrader := websocket.Upgrader{
 			ReadBufferSize:  1024,
 			WriteBufferSize: 1024,
@@ -43,9 +109,8 @@ func (h *Handler) WebSocket() http.HandlerFunc {
 
 		client := ws.NewClient(h.hub, conn, userID, h.logger)
 
-		wsID := r.URL.Query().Get("workspace_id")
-		if wsID != "" {
-			h.hub.JoinRoom(client, "workspace:"+strings.TrimSpace(wsID))
+		if initialRoom != "" {
+			h.hub.JoinRoom(client, initialRoom)
 		}
 
 		h.hub.Register(client)
