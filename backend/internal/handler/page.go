@@ -2,7 +2,9 @@ package handler
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sort"
 	"strconv"
@@ -58,6 +60,17 @@ func (h *Handler) CreatePage() http.HandlerFunc {
 		}
 		if req.ContentType == "" {
 			req.ContentType = model.ContentTypeDocument
+		}
+
+		if req.ParentPageID != nil {
+			var parentExists bool
+			if err := h.db.GetContext(r.Context(), &parentExists,
+				"SELECT EXISTS(SELECT 1 FROM pages WHERE id = $1 AND workspace_id = $2 AND is_deleted = false)",
+				*req.ParentPageID, wsID,
+			); err != nil || !parentExists {
+				Error(w, http.StatusBadRequest, "parent page not found in this workspace")
+				return
+			}
 		}
 
 		var maxSort float64
@@ -129,6 +142,53 @@ func (h *Handler) UpdatePage() http.HandlerFunc {
 			return
 		}
 
+		var isLocked bool
+		if err := h.db.GetContext(r.Context(), &isLocked,
+			"SELECT is_locked FROM pages WHERE id = $1 AND workspace_id = $2 AND is_deleted = false",
+			pageID, wsID,
+		); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				Error(w, http.StatusNotFound, "page not found")
+				return
+			}
+			Error(w, http.StatusInternalServerError, "failed to load page")
+			return
+		}
+		if isLocked && (req.IsLocked == nil || *req.IsLocked) {
+			Error(w, http.StatusForbidden, "page is locked")
+			return
+		}
+
+		if req.ParentPageID != nil {
+			if *req.ParentPageID == pageID {
+				Error(w, http.StatusBadRequest, "page cannot be its own parent")
+				return
+			}
+			var parentExists bool
+			if err := h.db.GetContext(r.Context(), &parentExists,
+				"SELECT EXISTS(SELECT 1 FROM pages WHERE id = $1 AND workspace_id = $2 AND is_deleted = false)",
+				*req.ParentPageID, wsID,
+			); err != nil || !parentExists {
+				Error(w, http.StatusBadRequest, "parent page not found in this workspace")
+				return
+			}
+			var hasCycle bool
+			if err := h.db.GetContext(r.Context(), &hasCycle,
+				`WITH RECURSIVE ancestors AS (
+					SELECT id, parent_page_id FROM pages WHERE id = $1 AND workspace_id = $2 AND is_deleted = false
+					UNION ALL
+					SELECT p.id, p.parent_page_id FROM pages p
+					JOIN ancestors a ON p.id = a.parent_page_id
+					WHERE p.workspace_id = $2 AND p.is_deleted = false
+				)
+				SELECT EXISTS(SELECT 1 FROM ancestors WHERE id = $3)`,
+				*req.ParentPageID, wsID, pageID,
+			); err == nil && hasCycle {
+				Error(w, http.StatusBadRequest, "circular parent reference is not allowed")
+				return
+			}
+		}
+
 		var page model.Page
 		err = h.db.GetContext(r.Context(), &page,
 			`UPDATE pages SET
@@ -147,6 +207,10 @@ func (h *Handler) UpdatePage() http.HandlerFunc {
 			req.IsLocked, userID,
 		)
 		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				Error(w, http.StatusNotFound, "page not found")
+				return
+			}
 			Error(w, http.StatusInternalServerError, "failed to update page")
 			return
 		}
@@ -272,6 +336,15 @@ func (h *Handler) ToggleFavorite() http.HandlerFunc {
 			return
 		}
 
+		var pageExists bool
+		if err := h.db.GetContext(r.Context(), &pageExists,
+			"SELECT EXISTS(SELECT 1 FROM pages WHERE id = $1 AND workspace_id = $2 AND is_deleted = false)",
+			pageID, wsID,
+		); err != nil || !pageExists {
+			Error(w, http.StatusNotFound, "page not found")
+			return
+		}
+
 		var exists bool
 		h.db.GetContext(r.Context(), &exists,
 			"SELECT EXISTS(SELECT 1 FROM page_favorites WHERE user_id = $1 AND page_id = $2)",
@@ -296,9 +369,19 @@ func (h *Handler) ToggleFavorite() http.HandlerFunc {
 
 func (h *Handler) ListVersions() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		wsID := middleware.GetWorkspaceID(r.Context())
 		pageID, err := uuid.Parse(chi.URLParam(r, "pageID"))
 		if err != nil {
 			Error(w, http.StatusBadRequest, "invalid page ID")
+			return
+		}
+
+		var pageExists bool
+		if err := h.db.GetContext(r.Context(), &pageExists,
+			"SELECT EXISTS(SELECT 1 FROM pages WHERE id = $1 AND workspace_id = $2)",
+			pageID, wsID,
+		); err != nil || !pageExists {
+			Error(w, http.StatusNotFound, "page not found")
 			return
 		}
 		var versions []model.PageVersion
@@ -379,6 +462,15 @@ func (h *Handler) RestoreVersion() http.HandlerFunc {
 			return
 		}
 
+		var pageExists bool
+		if err := h.db.GetContext(r.Context(), &pageExists,
+			"SELECT EXISTS(SELECT 1 FROM pages WHERE id = $1 AND workspace_id = $2)",
+			pageID, wsID,
+		); err != nil || !pageExists {
+			Error(w, http.StatusNotFound, "page not found")
+			return
+		}
+
 		var version model.PageVersion
 		err = h.db.GetContext(r.Context(), &version,
 			"SELECT * FROM page_versions WHERE id = $1 AND page_id = $2", versionID, pageID,
@@ -395,6 +487,10 @@ func (h *Handler) RestoreVersion() http.HandlerFunc {
 			pageID, wsID, version.SnapshotJSON, version.YjsState, userID,
 		)
 		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				Error(w, http.StatusNotFound, "page not found")
+				return
+			}
 			Error(w, http.StatusInternalServerError, "failed to restore version")
 			return
 		}

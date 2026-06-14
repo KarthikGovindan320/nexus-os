@@ -2,6 +2,8 @@ package handler
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -215,6 +217,10 @@ func (h *Handler) UpdateTask() http.HandlerFunc {
 			req.AssigneeUserID, req.PageID, req.DueDate, labels, req.SortOrder, completedAt,
 		)
 		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				Error(w, http.StatusNotFound, "task not found")
+				return
+			}
 			h.logger.Error("update task", "error", err)
 			Error(w, http.StatusInternalServerError, "failed to update task")
 			return
@@ -247,9 +253,18 @@ func (h *Handler) DeleteTask() http.HandlerFunc {
 
 func (h *Handler) ListTaskComments() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		wsID := middleware.GetWorkspaceID(r.Context())
 		taskID, err := uuid.Parse(chi.URLParam(r, "taskID"))
 		if err != nil {
 			Error(w, http.StatusBadRequest, "invalid task ID")
+			return
+		}
+		var exists bool
+		if err := h.db.GetContext(r.Context(), &exists,
+			"SELECT EXISTS(SELECT 1 FROM tasks WHERE id = $1 AND workspace_id = $2 AND is_deleted = false)",
+			taskID, wsID,
+		); err != nil || !exists {
+			Error(w, http.StatusNotFound, "task not found")
 			return
 		}
 		var comments []model.TaskComment
@@ -273,10 +288,20 @@ func (h *Handler) CreateTaskComment() http.HandlerFunc {
 		Content string `json:"content"`
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		wsID := middleware.GetWorkspaceID(r.Context())
 		userID := middleware.GetUserID(r.Context())
 		taskID, err := uuid.Parse(chi.URLParam(r, "taskID"))
 		if err != nil {
 			Error(w, http.StatusBadRequest, "invalid task ID")
+			return
+		}
+
+		var exists bool
+		if err := h.db.GetContext(r.Context(), &exists,
+			"SELECT EXISTS(SELECT 1 FROM tasks WHERE id = $1 AND workspace_id = $2 AND is_deleted = false)",
+			taskID, wsID,
+		); err != nil || !exists {
+			Error(w, http.StatusNotFound, "task not found")
 			return
 		}
 
