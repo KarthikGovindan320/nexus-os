@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -30,9 +31,13 @@ func (h *Handler) CheckUsername() http.HandlerFunc {
 		}
 
 		var exists bool
-		h.db.GetContext(r.Context(), &exists,
+		if err := h.db.GetContext(r.Context(), &exists,
 			"SELECT EXISTS(SELECT 1 FROM users WHERE username = $1)", username,
-		)
+		); err != nil {
+			h.logger.Error("check username", "error", err)
+			Error(w, http.StatusInternalServerError, "failed to check username")
+			return
+		}
 		JSON(w, http.StatusOK, map[string]interface{}{
 			"username":  username,
 			"available": !exists,
@@ -191,30 +196,38 @@ func (h *Handler) RefreshToken() http.HandlerFunc {
 
 		tokenHash := hashToken(req.RefreshToken)
 
+		tx, err := h.db.BeginTxx(r.Context(), nil)
+		if err != nil {
+			Error(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		defer tx.Rollback()
+
 		var rt model.RefreshToken
-		err := h.db.GetContext(r.Context(), &rt,
-			`SELECT * FROM refresh_tokens
-			 WHERE token_hash = $1 AND is_revoked = false AND expires_at > now()`,
+		err = tx.GetContext(r.Context(), &rt,
+			`UPDATE refresh_tokens SET is_revoked = true, last_used_at = now()
+			 WHERE token_hash = $1 AND is_revoked = false AND expires_at > now()
+			 RETURNING *`,
 			tokenHash,
 		)
 		if err != nil {
-			Error(w, http.StatusUnauthorized, "invalid or expired refresh token")
+			if errors.Is(err, sql.ErrNoRows) {
+				Error(w, http.StatusUnauthorized, "invalid or expired refresh token")
+				return
+			}
+			h.logger.Error("refresh token: revoke old", "error", err)
+			Error(w, http.StatusInternalServerError, "internal error")
 			return
 		}
 
 		var user model.User
-		err = h.db.GetContext(r.Context(), &user,
+		err = tx.GetContext(r.Context(), &user,
 			"SELECT * FROM users WHERE id = $1 AND is_active = true", rt.UserID,
 		)
 		if err != nil {
 			Error(w, http.StatusUnauthorized, "user not found")
 			return
 		}
-
-		// Rotate: revoke old, create new
-		h.db.ExecContext(r.Context(),
-			"UPDATE refresh_tokens SET is_revoked = true WHERE id = $1", rt.ID,
-		)
 
 		accessToken, err := h.jwt.GenerateAccessToken(user.ID, user.Email)
 		if err != nil {
@@ -223,12 +236,23 @@ func (h *Handler) RefreshToken() http.HandlerFunc {
 		}
 
 		newRefreshRaw := uuid.New().String()
-		h.db.ExecContext(r.Context(),
+		_, err = tx.ExecContext(r.Context(),
 			`INSERT INTO refresh_tokens (user_id, token_hash, ip_address, expires_at)
 			 VALUES ($1, $2, $3, $4)`,
 			user.ID, hashToken(newRefreshRaw), r.RemoteAddr,
 			time.Now().Add(time.Duration(h.config.RefreshTokenExpiryDays)*24*time.Hour),
 		)
+		if err != nil {
+			h.logger.Error("refresh token: insert new", "error", err)
+			Error(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+
+		if err := tx.Commit(); err != nil {
+			h.logger.Error("refresh token: commit", "error", err)
+			Error(w, http.StatusInternalServerError, "internal error")
+			return
+		}
 
 		JSON(w, http.StatusOK, map[string]interface{}{
 			"access_token":  accessToken,
@@ -283,6 +307,15 @@ func (h *Handler) UpdateProfile() http.HandlerFunc {
 		if err := decode(r, &req); err != nil {
 			Error(w, http.StatusBadRequest, "invalid request body")
 			return
+		}
+
+		if req.Username != nil {
+			normalized := strings.TrimSpace(strings.ToLower(*req.Username))
+			if normalized == "" {
+				Error(w, http.StatusBadRequest, "username cannot be empty")
+				return
+			}
+			req.Username = &normalized
 		}
 
 		var user model.User
@@ -406,21 +439,6 @@ func (h *Handler) ResetPassword() http.HandlerFunc {
 			return
 		}
 
-		var reset model.PasswordReset
-		err := h.db.GetContext(r.Context(), &reset,
-			`SELECT * FROM password_resets
-			 WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()`,
-			hashToken(req.Token),
-		)
-		if err != nil {
-			if err == sql.ErrNoRows {
-				Error(w, http.StatusBadRequest, "invalid or expired reset token")
-				return
-			}
-			Error(w, http.StatusInternalServerError, "internal error")
-			return
-		}
-
 		newHash, err := auth.HashPassword(req.NewPassword)
 		if err != nil {
 			Error(w, http.StatusInternalServerError, "internal error")
@@ -434,16 +452,35 @@ func (h *Handler) ResetPassword() http.HandlerFunc {
 		}
 		defer tx.Rollback()
 
-		tx.ExecContext(r.Context(),
+		var userID uuid.UUID
+		err = tx.GetContext(r.Context(), &userID,
+			`UPDATE password_resets SET used_at = now()
+			 WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()
+			 RETURNING user_id`,
+			hashToken(req.Token),
+		)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				Error(w, http.StatusBadRequest, "invalid or expired reset token")
+				return
+			}
+			Error(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+
+		if _, err := tx.ExecContext(r.Context(),
 			"UPDATE users SET password_hash = $2 WHERE id = $1",
-			reset.UserID, newHash,
-		)
-		tx.ExecContext(r.Context(),
-			"UPDATE password_resets SET used_at = now() WHERE id = $1", reset.ID,
-		)
-		tx.ExecContext(r.Context(),
-			"UPDATE refresh_tokens SET is_revoked = true WHERE user_id = $1", reset.UserID,
-		)
+			userID, newHash,
+		); err != nil {
+			Error(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+		if _, err := tx.ExecContext(r.Context(),
+			"UPDATE refresh_tokens SET is_revoked = true WHERE user_id = $1", userID,
+		); err != nil {
+			Error(w, http.StatusInternalServerError, "internal error")
+			return
+		}
 		if err := tx.Commit(); err != nil {
 			Error(w, http.StatusInternalServerError, "internal error")
 			return

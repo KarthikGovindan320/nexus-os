@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"database/sql"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -230,14 +232,11 @@ func (h *Handler) AcceptInvitation() http.HandlerFunc {
 		token := chi.URLParam(r, "token")
 		userID := middleware.GetUserID(r.Context())
 
-		var inv model.WorkspaceInvitation
-		err := h.db.GetContext(r.Context(), &inv,
-			`SELECT * FROM workspace_invitations
-			 WHERE token = $1 AND accepted_at IS NULL AND is_expired = false AND expires_at > now()`,
-			token,
-		)
-		if err != nil {
-			Error(w, http.StatusBadRequest, "invalid or expired invitation")
+		var userEmail string
+		if err := h.db.GetContext(r.Context(), &userEmail,
+			"SELECT email FROM users WHERE id = $1 AND is_active = true", userID,
+		); err != nil {
+			Error(w, http.StatusUnauthorized, "user not found")
 			return
 		}
 
@@ -247,6 +246,27 @@ func (h *Handler) AcceptInvitation() http.HandlerFunc {
 			return
 		}
 		defer tx.Rollback()
+
+		var inv model.WorkspaceInvitation
+		err = tx.GetContext(r.Context(), &inv,
+			`UPDATE workspace_invitations SET accepted_at = now()
+			 WHERE token = $1 AND accepted_at IS NULL AND is_expired = false AND expires_at > now()
+			 RETURNING *`,
+			token,
+		)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				Error(w, http.StatusBadRequest, "invalid or expired invitation")
+				return
+			}
+			Error(w, http.StatusInternalServerError, "internal error")
+			return
+		}
+
+		if !strings.EqualFold(strings.TrimSpace(userEmail), strings.TrimSpace(inv.InvitedEmail)) {
+			Error(w, http.StatusForbidden, "this invitation was sent to a different email address")
+			return
+		}
 
 		_, err = tx.ExecContext(r.Context(),
 			`INSERT INTO workspace_members (workspace_id, user_id, role, invited_by_user_id)
@@ -259,9 +279,6 @@ func (h *Handler) AcceptInvitation() http.HandlerFunc {
 			return
 		}
 
-		tx.ExecContext(r.Context(),
-			"UPDATE workspace_invitations SET accepted_at = now() WHERE id = $1", inv.ID,
-		)
 		if err := tx.Commit(); err != nil {
 			Error(w, http.StatusInternalServerError, "internal error")
 			return
@@ -303,6 +320,7 @@ func (h *Handler) UpdateMemberRole() http.HandlerFunc {
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		wsID := middleware.GetWorkspaceID(r.Context())
+		currentUserID := middleware.GetUserID(r.Context())
 		role := middleware.GetMemberRole(r.Context())
 		if role != model.RoleOwner {
 			Error(w, http.StatusForbidden, "only the owner can change roles")
@@ -312,6 +330,10 @@ func (h *Handler) UpdateMemberRole() http.HandlerFunc {
 		targetUserID, err := uuid.Parse(chi.URLParam(r, "userID"))
 		if err != nil {
 			Error(w, http.StatusBadRequest, "invalid user ID")
+			return
+		}
+		if targetUserID == currentUserID {
+			Error(w, http.StatusBadRequest, "cannot change your own role")
 			return
 		}
 
@@ -326,7 +348,7 @@ func (h *Handler) UpdateMemberRole() http.HandlerFunc {
 		}
 
 		h.db.ExecContext(r.Context(),
-			"UPDATE workspace_members SET role = $3 WHERE workspace_id = $1 AND user_id = $2",
+			"UPDATE workspace_members SET role = $3 WHERE workspace_id = $1 AND user_id = $2 AND role != 'owner'",
 			wsID, targetUserID, req.Role,
 		)
 		JSON(w, http.StatusOK, map[string]string{"message": "role updated"})
