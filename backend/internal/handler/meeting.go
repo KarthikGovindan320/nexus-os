@@ -2,7 +2,9 @@ package handler
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -218,6 +220,10 @@ func (h *Handler) UpdateMeeting() http.HandlerFunc {
 			req.ScheduledAt, req.Notes, req.AgendaItems, req.ActionItems,
 		)
 		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				Error(w, http.StatusNotFound, "meeting not found")
+				return
+			}
 			h.logger.Error("update meeting", "error", err)
 			Error(w, http.StatusInternalServerError, "failed to update meeting")
 			return
@@ -260,9 +266,18 @@ func (h *Handler) AddMeetingParticipant() http.HandlerFunc {
 		Role   string    `json:"role"`
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		wsID := middleware.GetWorkspaceID(r.Context())
 		meetingID, err := uuid.Parse(chi.URLParam(r, "meetingID"))
 		if err != nil {
 			Error(w, http.StatusBadRequest, "invalid meeting ID")
+			return
+		}
+		var exists bool
+		if err := h.db.GetContext(r.Context(), &exists,
+			"SELECT EXISTS(SELECT 1 FROM meetings WHERE id = $1 AND workspace_id = $2 AND is_deleted = false)",
+			meetingID, wsID,
+		); err != nil || !exists {
+			Error(w, http.StatusNotFound, "meeting not found")
 			return
 		}
 		var req request
@@ -289,6 +304,7 @@ func (h *Handler) AddMeetingParticipant() http.HandlerFunc {
 
 func (h *Handler) RemoveMeetingParticipant() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		wsID := middleware.GetWorkspaceID(r.Context())
 		meetingID, err := uuid.Parse(chi.URLParam(r, "meetingID"))
 		if err != nil {
 			Error(w, http.StatusBadRequest, "invalid meeting ID")
@@ -297,6 +313,14 @@ func (h *Handler) RemoveMeetingParticipant() http.HandlerFunc {
 		userID, err := uuid.Parse(chi.URLParam(r, "userID"))
 		if err != nil {
 			Error(w, http.StatusBadRequest, "invalid user ID")
+			return
+		}
+		var exists bool
+		if err := h.db.GetContext(r.Context(), &exists,
+			"SELECT EXISTS(SELECT 1 FROM meetings WHERE id = $1 AND workspace_id = $2 AND is_deleted = false)",
+			meetingID, wsID,
+		); err != nil || !exists {
+			Error(w, http.StatusNotFound, "meeting not found")
 			return
 		}
 		h.db.ExecContext(r.Context(),
@@ -341,16 +365,20 @@ func (h *Handler) ConvertActionItemToTask() http.HandlerFunc {
 		}
 
 		if req.ActionItemID != "" {
-			h.db.ExecContext(r.Context(),
-				`UPDATE meetings SET action_items = (
+			if _, err := h.db.ExecContext(r.Context(),
+				`UPDATE meetings SET action_items = COALESCE((
 					SELECT jsonb_agg(
 						CASE WHEN item->>'id' = $3
 						THEN item || jsonb_build_object('converted_task_id', $4::text)
 						ELSE item END
-					) FROM jsonb_array_elements(action_items) AS item
-				) WHERE id = $1 AND workspace_id = $2`,
+					) FROM jsonb_array_elements(COALESCE(action_items, '[]'::jsonb)) AS item
+				), '[]'::jsonb) WHERE id = $1 AND workspace_id = $2`,
 				meetingID, wsID, req.ActionItemID, task.ID.String(),
-			)
+			); err != nil {
+				h.logger.Error("update meeting action_items on convert", "error", err)
+				Error(w, http.StatusInternalServerError, "failed to update meeting action item")
+				return
+			}
 		}
 
 		go h.logActivity(context.Background(), wsID, userID, task.ID, "create", "task", &task.Title, nil)
@@ -378,16 +406,20 @@ func (h *Handler) ToggleActionItemComplete() http.HandlerFunc {
 		}
 
 		// Update the action item's completed status in JSONB
-		h.db.ExecContext(r.Context(),
-			`UPDATE meetings SET action_items = (
+		if _, err := h.db.ExecContext(r.Context(),
+			`UPDATE meetings SET action_items = COALESCE((
 				SELECT jsonb_agg(
 					CASE WHEN item->>'id' = $3
 					THEN item || jsonb_build_object('completed', $4::boolean)
 					ELSE item END
-				) FROM jsonb_array_elements(action_items) AS item
-			), updated_at = now() WHERE id = $1 AND workspace_id = $2`,
+				) FROM jsonb_array_elements(COALESCE(action_items, '[]'::jsonb)) AS item
+			), '[]'::jsonb), updated_at = now() WHERE id = $1 AND workspace_id = $2`,
 			meetingID, wsID, req.ActionItemID, req.Completed,
-		)
+		); err != nil {
+			h.logger.Error("toggle action item complete", "error", err)
+			Error(w, http.StatusInternalServerError, "failed to update action item")
+			return
+		}
 
 		// If this action item has a converted_task_id, sync the task status
 		var meeting model.Meeting
@@ -434,10 +466,19 @@ func (h *Handler) UploadRecording() http.HandlerFunc {
 			return
 		}
 
+		var exists bool
+		if err := h.db.GetContext(r.Context(), &exists,
+			"SELECT EXISTS(SELECT 1 FROM meetings WHERE id = $1 AND workspace_id = $2 AND is_deleted = false)",
+			meetingID, wsID,
+		); err != nil || !exists {
+			Error(w, http.StatusNotFound, "meeting not found")
+			return
+		}
+
 		maxBytes := int64(200 * 1024 * 1024) // 200MB for recordings
 		r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 
-		if err := r.ParseMultipartForm(maxBytes); err != nil {
+		if err := r.ParseMultipartForm(10 << 20); err != nil {
 			Error(w, http.StatusBadRequest, "file too large or invalid form data")
 			return
 		}

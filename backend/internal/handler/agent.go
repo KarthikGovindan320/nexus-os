@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -140,6 +142,10 @@ func (h *Handler) UpdateAgent() http.HandlerFunc {
 			req.Permissions, req.EventSubscriptions,
 		)
 		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				Error(w, http.StatusNotFound, "agent not found")
+				return
+			}
 			Error(w, http.StatusInternalServerError, "failed to update agent")
 			return
 		}

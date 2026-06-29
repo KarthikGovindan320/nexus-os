@@ -2,7 +2,9 @@ package handler
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -143,6 +145,10 @@ func (h *Handler) UpdateWorkflow() http.HandlerFunc {
 			req.TriggerConfig, req.Definition, req.IsActive,
 		)
 		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				Error(w, http.StatusNotFound, "workflow not found")
+				return
+			}
 			Error(w, http.StatusInternalServerError, "failed to update workflow")
 			return
 		}

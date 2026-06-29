@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"database/sql"
+	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -102,6 +104,11 @@ func (h *Handler) UpdateWhiteboard() http.HandlerFunc {
 			return
 		}
 
+		var crdtBytes []byte
+		if req.CRDTState != nil {
+			crdtBytes = []byte(*req.CRDTState)
+		}
+
 		var wb model.Whiteboard
 		err = h.db.GetContext(r.Context(), &wb,
 			`UPDATE whiteboards SET
@@ -109,9 +116,13 @@ func (h *Handler) UpdateWhiteboard() http.HandlerFunc {
 				crdt_state = COALESCE($4, crdt_state),
 				thumbnail_url = COALESCE($5, thumbnail_url)
 			 WHERE id = $1 AND workspace_id = $2 AND is_deleted = false RETURNING *`,
-			wbID, wsID, req.Title, req.CRDTState, req.ThumbnailURL,
+			wbID, wsID, req.Title, crdtBytes, req.ThumbnailURL,
 		)
 		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				Error(w, http.StatusNotFound, "whiteboard not found")
+				return
+			}
 			Error(w, http.StatusInternalServerError, "failed to update whiteboard")
 			return
 		}
