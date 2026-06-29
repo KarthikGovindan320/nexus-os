@@ -50,12 +50,35 @@ func (h *Handler) UploadFile() http.HandlerFunc {
 		wsID := middleware.GetWorkspaceID(r.Context())
 		userID := middleware.GetUserID(r.Context())
 
+		if h.minio == nil {
+			Error(w, http.StatusServiceUnavailable, "file storage is not configured")
+			return
+		}
+
 		maxBytes := h.config.MaxUploadBytes()
 		r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 
-		if err := r.ParseMultipartForm(maxBytes); err != nil {
+		if err := r.ParseMultipartForm(10 << 20); err != nil {
 			Error(w, http.StatusBadRequest, "file too large or invalid form data")
 			return
+		}
+
+		var pageID *uuid.UUID
+		if pid := r.FormValue("page_id"); pid != "" {
+			parsed, err := uuid.Parse(pid)
+			if err != nil {
+				Error(w, http.StatusBadRequest, "invalid page_id")
+				return
+			}
+			var pageExists bool
+			if err := h.db.GetContext(r.Context(), &pageExists,
+				"SELECT EXISTS(SELECT 1 FROM pages WHERE id = $1 AND workspace_id = $2 AND is_deleted = false)",
+				parsed, wsID,
+			); err != nil || !pageExists {
+				Error(w, http.StatusBadRequest, "page not found in this workspace")
+				return
+			}
+			pageID = &parsed
 		}
 
 		file, header, err := r.FormFile("file")
@@ -75,23 +98,14 @@ func (h *Handler) UploadFile() http.HandlerFunc {
 			contentType = "application/octet-stream"
 		}
 
-		if h.minio != nil {
-			h.ensureBucket(r.Context(), bucket)
-			_, err = h.minio.PutObject(r.Context(), bucket, storageKey, file, header.Size, minio.PutObjectOptions{
-				ContentType: contentType,
-			})
-			if err != nil {
-				h.logger.Error("upload file to minio", "error", err)
-				Error(w, http.StatusInternalServerError, "failed to store file")
-				return
-			}
-		}
-
-		var pageID *uuid.UUID
-		if pid := r.FormValue("page_id"); pid != "" {
-			if parsed, err := uuid.Parse(pid); err == nil {
-				pageID = &parsed
-			}
+		h.ensureBucket(r.Context(), bucket)
+		_, err = h.minio.PutObject(r.Context(), bucket, storageKey, file, header.Size, minio.PutObjectOptions{
+			ContentType: contentType,
+		})
+		if err != nil {
+			h.logger.Error("upload file to minio", "error", err)
+			Error(w, http.StatusInternalServerError, "failed to store file")
+			return
 		}
 
 		var attachment model.FileAttachment

@@ -101,6 +101,22 @@ func (h *Handler) CreateGraphEdge() http.HandlerFunc {
 			req.Origin = model.EdgeOriginExplicit
 		}
 
+		var srcExists, dstExists bool
+		if err := h.db.GetContext(r.Context(), &srcExists,
+			"SELECT EXISTS(SELECT 1 FROM graph_nodes WHERE id = $1 AND workspace_id = $2 AND is_deleted = false)",
+			req.SourceNodeID, wsID,
+		); err != nil || !srcExists {
+			Error(w, http.StatusBadRequest, "source node not found in this workspace")
+			return
+		}
+		if err := h.db.GetContext(r.Context(), &dstExists,
+			"SELECT EXISTS(SELECT 1 FROM graph_nodes WHERE id = $1 AND workspace_id = $2 AND is_deleted = false)",
+			req.TargetNodeID, wsID,
+		); err != nil || !dstExists {
+			Error(w, http.StatusBadRequest, "target node not found in this workspace")
+			return
+		}
+
 		var edge model.GraphEdge
 		err := h.db.GetContext(r.Context(), &edge,
 			`INSERT INTO graph_edges (workspace_id, source_node_id, target_node_id, edge_type, origin, confidence, created_by_user_id, metadata)
@@ -146,23 +162,30 @@ func (h *Handler) SyncGraph() http.HandlerFunc {
 			Title string    `db:"title"`
 		}
 
+		upsertNode := func(entityType string, entityID uuid.UUID, label string) {
+			var exists bool
+			h.db.GetContext(r.Context(), &exists,
+				"SELECT EXISTS(SELECT 1 FROM graph_nodes WHERE workspace_id = $1 AND entity_type = $2 AND entity_id = $3 AND is_deleted = false)",
+				wsID, entityType, entityID,
+			)
+			h.db.ExecContext(r.Context(),
+				`INSERT INTO graph_nodes (workspace_id, entity_type, entity_id, label)
+				 VALUES ($1, $2, $3, $4)
+				 ON CONFLICT (workspace_id, entity_type, entity_id)
+				 DO UPDATE SET is_deleted = false, label = EXCLUDED.label`,
+				wsID, entityType, entityID, label,
+			)
+			if !exists {
+				created++
+			}
+		}
+
 		var pages []entity
 		h.db.SelectContext(r.Context(), &pages,
 			"SELECT id, title FROM pages WHERE workspace_id = $1 AND is_deleted = false", wsID,
 		)
 		for _, p := range pages {
-			var exists bool
-			h.db.GetContext(r.Context(), &exists,
-				"SELECT EXISTS(SELECT 1 FROM graph_nodes WHERE workspace_id = $1 AND entity_type = 'page' AND entity_id = $2 AND is_deleted = false)",
-				wsID, p.ID,
-			)
-			if !exists {
-				h.db.ExecContext(r.Context(),
-					`INSERT INTO graph_nodes (workspace_id, entity_type, entity_id, label) VALUES ($1, 'page', $2, $3)`,
-					wsID, p.ID, p.Title,
-				)
-				created++
-			}
+			upsertNode("page", p.ID, p.Title)
 		}
 
 		var tasks []entity
@@ -170,18 +193,7 @@ func (h *Handler) SyncGraph() http.HandlerFunc {
 			"SELECT id, title FROM tasks WHERE workspace_id = $1 AND is_deleted = false", wsID,
 		)
 		for _, t := range tasks {
-			var exists bool
-			h.db.GetContext(r.Context(), &exists,
-				"SELECT EXISTS(SELECT 1 FROM graph_nodes WHERE workspace_id = $1 AND entity_type = 'task' AND entity_id = $2 AND is_deleted = false)",
-				wsID, t.ID,
-			)
-			if !exists {
-				h.db.ExecContext(r.Context(),
-					`INSERT INTO graph_nodes (workspace_id, entity_type, entity_id, label) VALUES ($1, 'task', $2, $3)`,
-					wsID, t.ID, t.Title,
-				)
-				created++
-			}
+			upsertNode("task", t.ID, t.Title)
 		}
 
 		var decisions []entity
@@ -189,18 +201,7 @@ func (h *Handler) SyncGraph() http.HandlerFunc {
 			"SELECT id, title FROM decisions WHERE workspace_id = $1 AND is_deleted = false", wsID,
 		)
 		for _, d := range decisions {
-			var exists bool
-			h.db.GetContext(r.Context(), &exists,
-				"SELECT EXISTS(SELECT 1 FROM graph_nodes WHERE workspace_id = $1 AND entity_type = 'decision' AND entity_id = $2 AND is_deleted = false)",
-				wsID, d.ID,
-			)
-			if !exists {
-				h.db.ExecContext(r.Context(),
-					`INSERT INTO graph_nodes (workspace_id, entity_type, entity_id, label) VALUES ($1, 'decision', $2, $3)`,
-					wsID, d.ID, d.Title,
-				)
-				created++
-			}
+			upsertNode("decision", d.ID, d.Title)
 		}
 
 		var workflows []entity
@@ -208,18 +209,7 @@ func (h *Handler) SyncGraph() http.HandlerFunc {
 			"SELECT id, title FROM workflows WHERE workspace_id = $1 AND is_deleted = false", wsID,
 		)
 		for _, wf := range workflows {
-			var exists bool
-			h.db.GetContext(r.Context(), &exists,
-				"SELECT EXISTS(SELECT 1 FROM graph_nodes WHERE workspace_id = $1 AND entity_type = 'workflow' AND entity_id = $2 AND is_deleted = false)",
-				wsID, wf.ID,
-			)
-			if !exists {
-				h.db.ExecContext(r.Context(),
-					`INSERT INTO graph_nodes (workspace_id, entity_type, entity_id, label) VALUES ($1, 'workflow', $2, $3)`,
-					wsID, wf.ID, wf.Title,
-				)
-				created++
-			}
+			upsertNode("workflow", wf.ID, wf.Title)
 		}
 
 		type memberEntity struct {
@@ -233,18 +223,7 @@ func (h *Handler) SyncGraph() http.HandlerFunc {
 			 WHERE wm.workspace_id = $1`, wsID,
 		)
 		for _, m := range members {
-			var exists bool
-			h.db.GetContext(r.Context(), &exists,
-				"SELECT EXISTS(SELECT 1 FROM graph_nodes WHERE workspace_id = $1 AND entity_type = 'user' AND entity_id = $2 AND is_deleted = false)",
-				wsID, m.UserID,
-			)
-			if !exists {
-				h.db.ExecContext(r.Context(),
-					`INSERT INTO graph_nodes (workspace_id, entity_type, entity_id, label) VALUES ($1, 'user', $2, $3)`,
-					wsID, m.UserID, m.DisplayName,
-				)
-				created++
-			}
+			upsertNode("user", m.UserID, m.DisplayName)
 		}
 
 		var whiteboards []entity
@@ -252,27 +231,16 @@ func (h *Handler) SyncGraph() http.HandlerFunc {
 			"SELECT id, title FROM whiteboards WHERE workspace_id = $1 AND is_deleted = false", wsID,
 		)
 		for _, wb := range whiteboards {
-			var exists bool
-			h.db.GetContext(r.Context(), &exists,
-				"SELECT EXISTS(SELECT 1 FROM graph_nodes WHERE workspace_id = $1 AND entity_type = 'whiteboard' AND entity_id = $2 AND is_deleted = false)",
-				wsID, wb.ID,
-			)
-			if !exists {
-				h.db.ExecContext(r.Context(),
-					`INSERT INTO graph_nodes (workspace_id, entity_type, entity_id, label) VALUES ($1, 'whiteboard', $2, $3)`,
-					wsID, wb.ID, wb.Title,
-				)
-				created++
-			}
+			upsertNode("whiteboard", wb.ID, wb.Title)
 		}
 
 		type childPage struct {
 			ID       uuid.UUID  `db:"id"`
-			ParentID *uuid.UUID `db:"parent_id"`
+			ParentID *uuid.UUID `db:"parent_page_id"`
 		}
 		var childPages []childPage
 		h.db.SelectContext(r.Context(), &childPages,
-			"SELECT id, parent_id FROM pages WHERE workspace_id = $1 AND parent_id IS NOT NULL AND is_deleted = false",
+			"SELECT id, parent_page_id FROM pages WHERE workspace_id = $1 AND parent_page_id IS NOT NULL AND is_deleted = false",
 			wsID,
 		)
 
@@ -391,7 +359,7 @@ func (h *Handler) GetNeighbors() http.HandlerFunc {
 			`SELECT n.*, e.edge_type
 			 FROM graph_edges e
 			 JOIN graph_nodes n ON n.id = e.target_node_id
-			 WHERE e.workspace_id = $1 AND e.source_node_id = $2
+			 WHERE e.workspace_id = $1 AND n.workspace_id = $1 AND e.source_node_id = $2
 			   AND e.is_deleted = false AND n.is_deleted = false`,
 			wsID, nodeID,
 		)
@@ -404,7 +372,7 @@ func (h *Handler) GetNeighbors() http.HandlerFunc {
 			`SELECT n.*, e.edge_type
 			 FROM graph_edges e
 			 JOIN graph_nodes n ON n.id = e.source_node_id
-			 WHERE e.workspace_id = $1 AND e.target_node_id = $2
+			 WHERE e.workspace_id = $1 AND n.workspace_id = $1 AND e.target_node_id = $2
 			   AND e.is_deleted = false AND n.is_deleted = false`,
 			wsID, nodeID,
 		)

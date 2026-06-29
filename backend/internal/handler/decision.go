@@ -2,7 +2,9 @@ package handler
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -165,6 +167,10 @@ func (h *Handler) UpdateDecision() http.HandlerFunc {
 			req.AlternativesConsidered, req.Status, req.Participants,
 		)
 		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				Error(w, http.StatusNotFound, "decision not found")
+				return
+			}
 			Error(w, http.StatusInternalServerError, "failed to update decision")
 			return
 		}
@@ -199,10 +205,20 @@ func (h *Handler) CreateDecisionLink() http.HandlerFunc {
 		LinkType   string    `json:"link_type"`
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		wsID := middleware.GetWorkspaceID(r.Context())
 		userID := middleware.GetUserID(r.Context())
 		dID, err := uuid.Parse(chi.URLParam(r, "decisionID"))
 		if err != nil {
 			Error(w, http.StatusBadRequest, "invalid decision ID")
+			return
+		}
+
+		var exists bool
+		if err := h.db.GetContext(r.Context(), &exists,
+			"SELECT EXISTS(SELECT 1 FROM decisions WHERE id = $1 AND workspace_id = $2 AND is_deleted = false)",
+			dID, wsID,
+		); err != nil || !exists {
+			Error(w, http.StatusNotFound, "decision not found")
 			return
 		}
 
@@ -233,6 +249,7 @@ func (h *Handler) CreateDecisionLink() http.HandlerFunc {
 
 func (h *Handler) DeleteDecisionLink() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		wsID := middleware.GetWorkspaceID(r.Context())
 		dID, err := uuid.Parse(chi.URLParam(r, "decisionID"))
 		if err != nil {
 			Error(w, http.StatusBadRequest, "invalid decision ID")
@@ -241,6 +258,15 @@ func (h *Handler) DeleteDecisionLink() http.HandlerFunc {
 		linkID, err := uuid.Parse(chi.URLParam(r, "linkID"))
 		if err != nil {
 			Error(w, http.StatusBadRequest, "invalid link ID")
+			return
+		}
+
+		var exists bool
+		if err := h.db.GetContext(r.Context(), &exists,
+			"SELECT EXISTS(SELECT 1 FROM decisions WHERE id = $1 AND workspace_id = $2 AND is_deleted = false)",
+			dID, wsID,
+		); err != nil || !exists {
+			Error(w, http.StatusNotFound, "decision not found")
 			return
 		}
 
