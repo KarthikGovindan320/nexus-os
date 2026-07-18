@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -274,6 +275,7 @@ func (h *Handler) CreateConversation() http.HandlerFunc {
 func (h *Handler) GetConversation() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		wsID := middleware.GetWorkspaceID(r.Context())
+		userID := middleware.GetUserID(r.Context())
 		convoID, err := uuid.Parse(chi.URLParam(r, "conversationID"))
 		if err != nil {
 			Error(w, http.StatusBadRequest, "invalid conversation ID")
@@ -282,8 +284,8 @@ func (h *Handler) GetConversation() http.HandlerFunc {
 
 		var convo model.AIConversation
 		err = h.db.GetContext(r.Context(), &convo,
-			"SELECT * FROM ai_conversations WHERE id = $1 AND workspace_id = $2",
-			convoID, wsID,
+			"SELECT * FROM ai_conversations WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
+			convoID, wsID, userID,
 		)
 		if err != nil {
 			Error(w, http.StatusNotFound, "conversation not found")
@@ -296,6 +298,7 @@ func (h *Handler) GetConversation() http.HandlerFunc {
 func (h *Handler) DeleteConversation() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		wsID := middleware.GetWorkspaceID(r.Context())
+		userID := middleware.GetUserID(r.Context())
 		convoID, err := uuid.Parse(chi.URLParam(r, "conversationID"))
 		if err != nil {
 			Error(w, http.StatusBadRequest, "invalid conversation ID")
@@ -303,8 +306,8 @@ func (h *Handler) DeleteConversation() http.HandlerFunc {
 		}
 
 		h.db.ExecContext(r.Context(),
-			"UPDATE ai_conversations SET is_archived = true WHERE id = $1 AND workspace_id = $2",
-			convoID, wsID,
+			"UPDATE ai_conversations SET is_archived = true WHERE id = $1 AND workspace_id = $2 AND user_id = $3",
+			convoID, wsID, userID,
 		)
 		JSON(w, http.StatusOK, map[string]string{"message": "conversation deleted"})
 	}
@@ -343,8 +346,8 @@ func (h *Handler) SendAIMessage() http.HandlerFunc {
 
 		var exists bool
 		h.db.GetContext(r.Context(), &exists,
-			"SELECT EXISTS(SELECT 1 FROM ai_conversations WHERE id = $1 AND workspace_id = $2)",
-			convoID, wsID,
+			"SELECT EXISTS(SELECT 1 FROM ai_conversations WHERE id = $1 AND workspace_id = $2 AND user_id = $3)",
+			convoID, wsID, userID,
 		)
 		if !exists {
 			Error(w, http.StatusNotFound, "conversation not found")
@@ -480,6 +483,7 @@ func (h *Handler) ListAIModels() http.HandlerFunc {
 func (h *Handler) ListAIMessages() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		wsID := middleware.GetWorkspaceID(r.Context())
+		userID := middleware.GetUserID(r.Context())
 		convoID, err := uuid.Parse(chi.URLParam(r, "conversationID"))
 		if err != nil {
 			Error(w, http.StatusBadRequest, "invalid conversation ID")
@@ -488,8 +492,8 @@ func (h *Handler) ListAIMessages() http.HandlerFunc {
 
 		var exists bool
 		h.db.GetContext(r.Context(), &exists,
-			"SELECT EXISTS(SELECT 1 FROM ai_conversations WHERE id = $1 AND workspace_id = $2)",
-			convoID, wsID,
+			"SELECT EXISTS(SELECT 1 FROM ai_conversations WHERE id = $1 AND workspace_id = $2 AND user_id = $3)",
+			convoID, wsID, userID,
 		)
 		if !exists {
 			Error(w, http.StatusNotFound, "conversation not found")
@@ -690,6 +694,7 @@ func (h *Handler) ExtractTasks() http.HandlerFunc {
 func (h *Handler) UploadConversationFile() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		wsID := middleware.GetWorkspaceID(r.Context())
+		userID := middleware.GetUserID(r.Context())
 		convoID, err := uuid.Parse(chi.URLParam(r, "conversationID"))
 		if err != nil {
 			Error(w, http.StatusBadRequest, "invalid conversation ID")
@@ -698,15 +703,20 @@ func (h *Handler) UploadConversationFile() http.HandlerFunc {
 
 		var exists bool
 		h.db.GetContext(r.Context(), &exists,
-			"SELECT EXISTS(SELECT 1 FROM ai_conversations WHERE id = $1 AND workspace_id = $2)",
-			convoID, wsID,
+			"SELECT EXISTS(SELECT 1 FROM ai_conversations WHERE id = $1 AND workspace_id = $2 AND user_id = $3)",
+			convoID, wsID, userID,
 		)
 		if !exists {
 			Error(w, http.StatusNotFound, "conversation not found")
 			return
 		}
 
-		r.ParseMultipartForm(10 << 20)
+		const maxFileBytes = 10 << 20
+		r.Body = http.MaxBytesReader(w, r.Body, maxFileBytes)
+		if err := r.ParseMultipartForm(maxFileBytes); err != nil {
+			Error(w, http.StatusBadRequest, "file too large or invalid form data")
+			return
+		}
 		file, header, err := r.FormFile("file")
 		if err != nil {
 			Error(w, http.StatusBadRequest, "file is required")
@@ -720,14 +730,23 @@ func (h *Handler) UploadConversationFile() http.HandlerFunc {
 			return
 		}
 
-		contentText := string(content)
+		contentText := strings.ReplaceAll(string(content), "\x00", "")
 
-		storageKey := fmt.Sprintf("workspaces/%s/ai-files/%s/%s", wsID, convoID, header.Filename)
-		file.Seek(0, 0)
-		_, err = h.minio.PutObject(r.Context(), h.config.MinioBucketName, storageKey,
-			file, header.Size, minio.PutObjectOptions{ContentType: header.Header.Get("Content-Type")})
-		if err != nil {
-			h.logger.Error("store ai file in minio", "error", err)
+		safeName := filepath.Base(header.Filename)
+		if safeName == "" || safeName == "." || safeName == "/" {
+			safeName = "upload"
+		}
+
+		var storageKey string
+		if h.minio != nil {
+			storageKey = fmt.Sprintf("workspaces/%s/ai-files/%s/%s-%s", wsID, convoID, uuid.New().String(), safeName)
+			h.ensureBucket(r.Context(), h.config.MinioBucketName)
+			file.Seek(0, 0)
+			_, err = h.minio.PutObject(r.Context(), h.config.MinioBucketName, storageKey,
+				file, header.Size, minio.PutObjectOptions{ContentType: header.Header.Get("Content-Type")})
+			if err != nil {
+				h.logger.Error("store ai file in minio", "error", err)
+			}
 		}
 
 		type fileResult struct {
@@ -743,7 +762,7 @@ func (h *Handler) UploadConversationFile() http.HandlerFunc {
 		err = h.db.GetContext(r.Context(), &result,
 			`INSERT INTO ai_conversation_files (conversation_id, file_name, file_size, content_text, storage_key)
 			 VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-			convoID, header.Filename, header.Size, contentText, storageKey,
+			convoID, safeName, header.Size, contentText, storageKey,
 		)
 		if err != nil {
 			h.logger.Error("insert ai file record", "error", err)
@@ -758,6 +777,7 @@ func (h *Handler) UploadConversationFile() http.HandlerFunc {
 func (h *Handler) ListConversationFiles() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		wsID := middleware.GetWorkspaceID(r.Context())
+		userID := middleware.GetUserID(r.Context())
 		convoID, err := uuid.Parse(chi.URLParam(r, "conversationID"))
 		if err != nil {
 			Error(w, http.StatusBadRequest, "invalid conversation ID")
@@ -766,8 +786,8 @@ func (h *Handler) ListConversationFiles() http.HandlerFunc {
 
 		var exists bool
 		h.db.GetContext(r.Context(), &exists,
-			"SELECT EXISTS(SELECT 1 FROM ai_conversations WHERE id = $1 AND workspace_id = $2)",
-			convoID, wsID,
+			"SELECT EXISTS(SELECT 1 FROM ai_conversations WHERE id = $1 AND workspace_id = $2 AND user_id = $3)",
+			convoID, wsID, userID,
 		)
 		if !exists {
 			Error(w, http.StatusNotFound, "conversation not found")
