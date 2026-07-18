@@ -2,6 +2,7 @@ package email
 
 import (
 	"fmt"
+	"html"
 	"strings"
 )
 
@@ -59,7 +60,7 @@ func RenderMeetingReminder(d MeetingReminderData) string {
 		<div style="font-size:11px;text-transform:uppercase;letter-spacing:1px;color:#6b7080;margin-bottom:6px">%s</div>
 		<h1 style="margin:0;font-size:22px;color:#f0f1f3">%s</h1>
 		<p style="margin:6px 0 0;font-size:13px;color:#6b7080">Starts at <strong style="color:#f0f1f3">%s</strong> &middot; %s</p>
-	</td></tr>`, d.WorkspaceName, d.MeetingTitle, d.ScheduledAt, d.MeetingMode))
+	</td></tr>`, html.EscapeString(d.WorkspaceName), html.EscapeString(d.MeetingTitle), html.EscapeString(d.ScheduledAt), html.EscapeString(d.MeetingMode)))
 
 	sb.WriteString(`<tr><td style="padding:0 32px 20px">
 		<table width="100%" cellpadding="0" cellspacing="0" style="background:#1a1d27;border-radius:8px;padding:16px">
@@ -67,16 +68,20 @@ func RenderMeetingReminder(d MeetingReminderData) string {
 		<div style="font-size:13px;font-weight:600;color:#a78bfa;margin-bottom:10px">⏰ Starting in 15 minutes</div>`)
 
 	if len(d.Participants) > 0 {
+		escapedParticipants := make([]string, len(d.Participants))
+		for i, p := range d.Participants {
+			escapedParticipants[i] = html.EscapeString(p)
+		}
 		sb.WriteString(`<div style="font-size:12px;color:#6b7080;margin-bottom:6px">Participants:</div>`)
 		sb.WriteString(`<div style="font-size:13px;color:#e2e4e9">`)
-		sb.WriteString(strings.Join(d.Participants, ", "))
+		sb.WriteString(strings.Join(escapedParticipants, ", "))
 		sb.WriteString(`</div>`)
 	}
 
 	if len(d.AgendaItems) > 0 {
 		sb.WriteString(`<div style="font-size:12px;color:#6b7080;margin-top:12px;margin-bottom:6px">Agenda:</div>`)
 		for _, item := range d.AgendaItems {
-			sb.WriteString(fmt.Sprintf(`<div style="font-size:13px;color:#e2e4e9;padding:2px 0">• %s</div>`, item))
+			sb.WriteString(fmt.Sprintf(`<div style="font-size:13px;color:#e2e4e9;padding:2px 0">• %s</div>`, html.EscapeString(item)))
 		}
 	}
 
@@ -95,8 +100,8 @@ func RenderWorkspaceBrief(d WorkspaceBriefData) string {
 
 	sb.WriteString(emailHead("Daily Workspace Brief"))
 	sb.WriteString(`<tr><td style="padding:32px 36px 0">`)
-	sb.WriteString(fmt.Sprintf(`<h1 style="margin:0 0 4px;font-size:22px;font-weight:700;color:#e8e8ec">%s</h1>`, d.WorkspaceName))
-	sb.WriteString(fmt.Sprintf(`<p style="margin:0;font-size:13px;color:#8b8b9e">Daily Brief &middot; %s</p>`, d.Date))
+	sb.WriteString(fmt.Sprintf(`<h1 style="margin:0 0 4px;font-size:22px;font-weight:700;color:#e8e8ec">%s</h1>`, html.EscapeString(d.WorkspaceName)))
+	sb.WriteString(fmt.Sprintf(`<p style="margin:0;font-size:13px;color:#8b8b9e">Daily Brief &middot; %s</p>`, html.EscapeString(d.Date)))
 	sb.WriteString(`</td></tr>`)
 
 	// Stats grid
@@ -144,7 +149,7 @@ func RenderWorkspaceBrief(d WorkspaceBriefData) string {
 			if label == "" {
 				label = a.EntityType
 			}
-			sb.WriteString(fmt.Sprintf(`<tr><td style="padding:6px 0;font-size:13px;color:#c4c4d4"><span style="display:inline-block;width:8px;height:8px;border-radius:50%%;background:%s;margin-right:8px"></span>%s <span style="color:#8b8b9e">%s</span> <span style="color:#5a5a6e;font-size:11px">%s</span></td></tr>`, color, capitalize(a.EventType), label, a.TimeAgo))
+			sb.WriteString(fmt.Sprintf(`<tr><td style="padding:6px 0;font-size:13px;color:#c4c4d4"><span style="display:inline-block;width:8px;height:8px;border-radius:50%%;background:%s;margin-right:8px"></span>%s <span style="color:#8b8b9e">%s</span> <span style="color:#5a5a6e;font-size:11px">%s</span></td></tr>`, color, html.EscapeString(capitalize(a.EventType)), html.EscapeString(label), html.EscapeString(a.TimeAgo)))
 		}
 		sb.WriteString(`</table>`)
 		sb.WriteString(`</td></tr>`)
@@ -160,8 +165,8 @@ func RenderIncompleteTasks(d IncompleteTasksData) string {
 
 	sb.WriteString(emailHead("Incomplete Tasks Report"))
 	sb.WriteString(`<tr><td style="padding:32px 36px 0">`)
-	sb.WriteString(fmt.Sprintf(`<h1 style="margin:0 0 4px;font-size:22px;font-weight:700;color:#e8e8ec">%s</h1>`, d.WorkspaceName))
-	sb.WriteString(fmt.Sprintf(`<p style="margin:0;font-size:13px;color:#8b8b9e">Task Report &middot; %s &middot; %d incomplete</p>`, d.Date, total))
+	sb.WriteString(fmt.Sprintf(`<h1 style="margin:0 0 4px;font-size:22px;font-weight:700;color:#e8e8ec">%s</h1>`, html.EscapeString(d.WorkspaceName)))
+	sb.WriteString(fmt.Sprintf(`<p style="margin:0;font-size:13px;color:#8b8b9e">Task Report &middot; %s &middot; %d incomplete</p>`, html.EscapeString(d.Date), total))
 	sb.WriteString(`</td></tr>`)
 
 	if len(d.TodoTasks) > 0 {
@@ -185,6 +190,7 @@ func RenderIncompleteTasks(d IncompleteTasksData) string {
 }
 
 func emailHead(title string) string {
+	escapedTitle := html.EscapeString(title)
 	return fmt.Sprintf(`<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s</title></head>
 <body style="margin:0;padding:0;background:#121218;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">
 <table width="100%%" cellpadding="0" cellspacing="0" border="0" style="background:#121218"><tr><td align="center" style="padding:24px 16px">
@@ -194,7 +200,7 @@ func emailHead(title string) string {
 <td><span style="font-size:16px;font-weight:700;color:#7c5cfc">◆ NexusOS</span></td>
 <td align="right"><span style="font-size:11px;color:#5a5a6e">%s</span></td>
 </tr></table>
-</td></tr>`, title, title)
+</td></tr>`, escapedTitle, escapedTitle)
 }
 
 func emailFoot() string {
@@ -206,22 +212,22 @@ func emailFoot() string {
 func statCard(label, value, color, sub string) string {
 	subHTML := ""
 	if sub != "" {
-		subHTML = fmt.Sprintf(`<p style="margin:2px 0 0;font-size:11px;color:#8b8b9e">%s</p>`, sub)
+		subHTML = fmt.Sprintf(`<p style="margin:2px 0 0;font-size:11px;color:#8b8b9e">%s</p>`, html.EscapeString(sub))
 	}
 	return fmt.Sprintf(`<td width="25%%" style="padding:0 4px"><table width="100%%" cellpadding="0" cellspacing="0" border="0" style="background:#1e1e2e;border-radius:10px;border:1px solid #2a2a3c"><tr><td style="padding:14px 16px">
 <p style="margin:0;font-size:11px;font-weight:600;color:#8b8b9e;text-transform:uppercase;letter-spacing:0.04em">%s</p>
 <p style="margin:4px 0 0;font-size:24px;font-weight:700;color:%s">%s</p>%s
-</td></tr></table></td>`, label, color, value, subHTML)
+</td></tr></table></td>`, html.EscapeString(label), color, html.EscapeString(value), subHTML)
 }
 
 func alertRow(color, text string) string {
-	return fmt.Sprintf(`<p style="margin:0 0 6px;font-size:13px;color:#c4c4d4"><span style="display:inline-block;width:8px;height:8px;border-radius:50%%;background:%s;margin-right:8px"></span>%s</p>`, color, text)
+	return fmt.Sprintf(`<p style="margin:0 0 6px;font-size:13px;color:#c4c4d4"><span style="display:inline-block;width:8px;height:8px;border-radius:50%%;background:%s;margin-right:8px"></span>%s</p>`, color, html.EscapeString(text))
 }
 
 func taskSection(title, color string, tasks []TaskEmailItem) string {
 	var sb strings.Builder
 	sb.WriteString(`<tr><td style="padding:20px 36px 0">`)
-	sb.WriteString(fmt.Sprintf(`<p style="margin:0 0 10px;font-size:12px;font-weight:600;color:%s;text-transform:uppercase;letter-spacing:0.05em">%s (%d)</p>`, color, title, len(tasks)))
+	sb.WriteString(fmt.Sprintf(`<p style="margin:0 0 10px;font-size:12px;font-weight:600;color:%s;text-transform:uppercase;letter-spacing:0.05em">%s (%d)</p>`, color, html.EscapeString(title), len(tasks)))
 	sb.WriteString(`<table width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#1e1e2e;border-radius:10px;border:1px solid #2a2a3c">`)
 	for i, t := range tasks {
 		borderTop := ""
@@ -234,17 +240,17 @@ func taskSection(title, color string, tasks []TaskEmailItem) string {
 			if t.IsOverdue {
 				dueDateColor = "#e05252"
 			}
-			dueDateHTML = fmt.Sprintf(`<span style="font-size:11px;color:%s">Due: %s</span>`, dueDateColor, t.DueDate)
+			dueDateHTML = fmt.Sprintf(`<span style="font-size:11px;color:%s">Due: %s</span>`, dueDateColor, html.EscapeString(t.DueDate))
 		}
 		priorityHTML := priorityBadge(t.Priority)
 		assigneeHTML := ""
 		if t.AssigneeName != "" {
-			assigneeHTML = fmt.Sprintf(`<span style="font-size:11px;color:#8b8b9e">→ %s</span>`, t.AssigneeName)
+			assigneeHTML = fmt.Sprintf(`<span style="font-size:11px;color:#8b8b9e">→ %s</span>`, html.EscapeString(t.AssigneeName))
 		}
 		sb.WriteString(fmt.Sprintf(`<tr><td style="padding:10px 16px;%s">
 <p style="margin:0;font-size:13px;font-weight:500;color:#e8e8ec">%s %s</p>
 <p style="margin:4px 0 0;font-size:11px;color:#8b8b9e">%s %s</p>
-</td></tr>`, borderTop, t.Title, priorityHTML, assigneeHTML, dueDateHTML))
+</td></tr>`, borderTop, html.EscapeString(t.Title), priorityHTML, assigneeHTML, dueDateHTML))
 	}
 	sb.WriteString(`</table>`)
 	sb.WriteString(`</td></tr>`)

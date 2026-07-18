@@ -46,9 +46,13 @@ func (s *Service) Send(to []string, subject, htmlBody string) error {
 	msg.Subject(subject)
 	msg.SetBodyString(mail.TypeTextHTML, htmlBody)
 
+	tlsPolicy := mail.NoTLS
+	if s.user != "" {
+		tlsPolicy = mail.TLSOpportunistic
+	}
 	opts := []mail.Option{
 		mail.WithPort(s.port),
-		mail.WithTLSPortPolicy(mail.NoTLS),
+		mail.WithTLSPortPolicy(tlsPolicy),
 	}
 	if s.user != "" {
 		opts = append(opts, mail.WithSMTPAuth(mail.SMTPAuthPlain), mail.WithUsername(s.user), mail.WithPassword(s.password))

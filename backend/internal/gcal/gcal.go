@@ -63,7 +63,11 @@ func (s *Service) SaveToken(ctx context.Context, userID uuid.UUID, token *oauth2
 		`INSERT INTO google_calendar_tokens (user_id, access_token, refresh_token, token_type, expiry)
 		 VALUES ($1, $2, $3, $4, $5)
 		 ON CONFLICT (user_id) DO UPDATE SET
-			access_token = $2, refresh_token = $3, token_type = $4, expiry = $5, updated_at = now()`,
+			access_token = $2,
+			refresh_token = COALESCE(NULLIF($3, ''), google_calendar_tokens.refresh_token),
+			token_type = $4,
+			expiry = $5,
+			updated_at = now()`,
 		userID, token.AccessToken, token.RefreshToken, token.TokenType, token.Expiry,
 	)
 	return err
@@ -199,7 +203,7 @@ func (s *Service) CreateTaskEvent(ctx context.Context, userID uuid.UUID, task Ta
 			Date: task.DueDate.Format("2006-01-02"),
 		},
 		End: &calendar.EventDateTime{
-			Date: task.DueDate.Format("2006-01-02"),
+			Date: task.DueDate.AddDate(0, 0, 1).Format("2006-01-02"),
 		},
 		Reminders: &calendar.EventReminders{
 			UseDefault: false,
@@ -230,7 +234,7 @@ func (s *Service) UpdateTaskEvent(ctx context.Context, userID uuid.UUID, googleE
 			Date: task.DueDate.Format("2006-01-02"),
 		},
 		End: &calendar.EventDateTime{
-			Date: task.DueDate.Format("2006-01-02"),
+			Date: task.DueDate.AddDate(0, 0, 1).Format("2006-01-02"),
 		},
 	}
 

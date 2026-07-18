@@ -2,14 +2,77 @@ package handler
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/nexusos/backend/internal/gcal"
 	"github.com/nexusos/backend/internal/middleware"
 )
+
+func (h *Handler) signGCalState(userID uuid.UUID) string {
+	expUnix := time.Now().Add(10 * time.Minute).Unix()
+	payload := fmt.Sprintf("%s|%d", userID.String(), expUnix)
+	mac := hmac.New(sha256.New, []byte(h.config.SecretKey))
+	mac.Write([]byte(payload))
+	sig := hex.EncodeToString(mac.Sum(nil))
+	return fmt.Sprintf("%s|%s", payload, sig)
+}
+
+func (h *Handler) verifyGCalState(state string) (uuid.UUID, error) {
+	parts := strings.Split(state, "|")
+	if len(parts) != 3 {
+		return uuid.Nil, errors.New("malformed state")
+	}
+	userIDStr, expStr, sigHex := parts[0], parts[1], parts[2]
+
+	expUnix, err := strconv.ParseInt(expStr, 10, 64)
+	if err != nil {
+		return uuid.Nil, errors.New("invalid expiry")
+	}
+	if time.Now().Unix() > expUnix {
+		return uuid.Nil, errors.New("state expired")
+	}
+
+	payload := userIDStr + "|" + expStr
+	mac := hmac.New(sha256.New, []byte(h.config.SecretKey))
+	mac.Write([]byte(payload))
+	expectedSig := mac.Sum(nil)
+
+	providedSig, err := hex.DecodeString(sigHex)
+	if err != nil || !hmac.Equal(providedSig, expectedSig) {
+		return uuid.Nil, errors.New("invalid signature")
+	}
+
+	userID, err := uuid.Parse(userIDStr)
+	if err != nil {
+		return uuid.Nil, errors.New("invalid user id")
+	}
+	return userID, nil
+}
+
+func (h *Handler) frontendBaseURL() string {
+	if v := strings.TrimSpace(os.Getenv("FRONTEND_URL")); v != "" {
+		return strings.TrimRight(v, "/")
+	}
+	if h.config != nil {
+		for _, origin := range h.config.AllowedOrigins {
+			o := strings.TrimSpace(origin)
+			if o != "" && o != "*" {
+				return strings.TrimRight(o, "/")
+			}
+		}
+	}
+	return "http://localhost:3000"
+}
 
 func (h *Handler) GoogleCalendarAuthURL() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -18,7 +81,7 @@ func (h *Handler) GoogleCalendarAuthURL() http.HandlerFunc {
 			return
 		}
 		userID := middleware.GetUserID(r.Context())
-		state := fmt.Sprintf("%s", userID)
+		state := h.signGCalState(userID)
 		url := h.gcal.AuthURL(state)
 		JSON(w, http.StatusOK, map[string]string{"url": url})
 	}
@@ -34,16 +97,17 @@ func (h *Handler) GoogleCalendarCallback() http.HandlerFunc {
 			return
 		}
 
+		userID, err := h.verifyGCalState(state)
+		if err != nil {
+			h.logger.Warn("invalid google oauth state", "error", err)
+			http.Error(w, "Invalid or expired state", http.StatusBadRequest)
+			return
+		}
+
 		token, err := h.gcal.ExchangeCode(r.Context(), code)
 		if err != nil {
 			h.logger.Error("google oauth exchange failed", "error", err)
 			http.Error(w, "OAuth exchange failed", http.StatusBadRequest)
-			return
-		}
-
-		userID, err := uuid.Parse(state)
-		if err != nil {
-			http.Error(w, "Invalid state", http.StatusBadRequest)
 			return
 		}
 
@@ -54,7 +118,7 @@ func (h *Handler) GoogleCalendarCallback() http.HandlerFunc {
 		}
 
 		// Redirect back to frontend settings page
-		http.Redirect(w, r, "http://localhost:3000/settings?gcal=connected", http.StatusTemporaryRedirect)
+		http.Redirect(w, r, h.frontendBaseURL()+"/settings?gcal=connected", http.StatusTemporaryRedirect)
 	}
 }
 
