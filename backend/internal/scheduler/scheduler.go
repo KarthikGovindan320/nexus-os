@@ -58,7 +58,7 @@ func (s *Scheduler) sendDailyBriefs() {
 	s.logger.Info("running daily workspace brief job")
 
 	var workspaces []workspaceInfo
-	if err := s.db.SelectContext(ctx, &workspaces, "SELECT id, name FROM workspaces"); err != nil {
+	if err := s.db.SelectContext(ctx, &workspaces, "SELECT id, name FROM workspaces WHERE is_archived = false"); err != nil {
 		s.logger.Error("daily brief: list workspaces", "error", err)
 		return
 	}
@@ -106,14 +106,14 @@ func (s *Scheduler) sendBriefForWorkspace(ctx context.Context, ws workspaceInfo)
 	s.db.GetContext(ctx, &meetingsToday, "SELECT count(*) FROM meetings WHERE workspace_id = $1 AND is_deleted = false AND scheduled_at::date = CURRENT_DATE", ws.ID)
 
 	type activityRow struct {
-		EventType   string  `db:"event_type"`
-		EntityType  string  `db:"entity_type"`
-		EntityLabel *string `db:"entity_label"`
+		EventType   string    `db:"event_type"`
+		EntityType  string    `db:"entity_type"`
+		EntityTitle *string   `db:"entity_title"`
 		CreatedAt   time.Time `db:"created_at"`
 	}
 	var activity []activityRow
 	s.db.SelectContext(ctx, &activity,
-		`SELECT event_type, entity_type, entity_label, created_at
+		`SELECT event_type, entity_type, entity_title, created_at
 		 FROM activity_events WHERE workspace_id = $1 AND is_undone = false
 		 ORDER BY created_at DESC LIMIT 10`, ws.ID,
 	)
@@ -121,8 +121,8 @@ func (s *Scheduler) sendBriefForWorkspace(ctx context.Context, ws workspaceInfo)
 	recentActivity := make([]email.ActivitySummary, len(activity))
 	for i, a := range activity {
 		label := ""
-		if a.EntityLabel != nil {
-			label = *a.EntityLabel
+		if a.EntityTitle != nil {
+			label = *a.EntityTitle
 		}
 		recentActivity[i] = email.ActivitySummary{
 			EventType:   a.EventType,
@@ -163,7 +163,7 @@ func (s *Scheduler) sendIncompleteTaskEmails() {
 	s.logger.Info("running incomplete tasks email job")
 
 	var workspaces []workspaceInfo
-	if err := s.db.SelectContext(ctx, &workspaces, "SELECT id, name FROM workspaces"); err != nil {
+	if err := s.db.SelectContext(ctx, &workspaces, "SELECT id, name FROM workspaces WHERE is_archived = false"); err != nil {
 		s.logger.Error("task report: list workspaces", "error", err)
 		return
 	}
