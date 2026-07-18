@@ -19,6 +19,7 @@ class WSClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private rooms = new Set<string>();
+  private intentionallyClosed = false;
 
   constructor() {
     const wsUrl = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8000";
@@ -30,9 +31,15 @@ class WSClient {
       this.emit("connected", { type: "connected" });
       return;
     }
-    if (this.socket?.readyState === WebSocket.OPEN) return;
+    if (
+      this.socket?.readyState === WebSocket.OPEN ||
+      this.socket?.readyState === WebSocket.CONNECTING
+    ) {
+      return;
+    }
 
-    this.socket = new WebSocket(`${this.url}?token=${token}`);
+    this.intentionallyClosed = false;
+    this.socket = new WebSocket(`${this.url}?token=${encodeURIComponent(token)}`);
 
     this.socket.onopen = () => {
       this.reconnectAttempts = 0;
@@ -53,7 +60,9 @@ class WSClient {
     this.socket.onclose = () => {
       this.stopPing();
       this.emit("disconnected", { type: "disconnected" });
-      this.scheduleReconnect(token);
+      if (!this.intentionallyClosed) {
+        this.scheduleReconnect();
+      }
     };
 
     this.socket.onerror = () => {
@@ -62,10 +71,18 @@ class WSClient {
   }
 
   disconnect(): void {
-    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.intentionallyClosed = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     this.stopPing();
-    this.socket?.close();
-    this.socket = null;
+    if (this.socket) {
+      this.socket.onclose = null;
+      this.socket.onerror = null;
+      this.socket.close();
+      this.socket = null;
+    }
     this.rooms.clear();
   }
 
@@ -111,12 +128,17 @@ class WSClient {
     }
   }
 
-  private scheduleReconnect(token: string): void {
-    if (this.reconnectAttempts >= this.maxReconnectAttempts) return;
+  private scheduleReconnect(): void {
+    if (this.intentionallyClosed || this.reconnectAttempts >= this.maxReconnectAttempts) return;
     const delay = Math.min(1000 * 2 ** this.reconnectAttempts, 30_000);
     this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.intentionallyClosed) return;
+      const freshToken =
+        typeof window !== "undefined" ? localStorage.getItem("access_token") : null;
+      if (!freshToken) return;
       this.reconnectAttempts++;
-      this.connect(token);
+      this.connect(freshToken);
     }, delay);
   }
 }

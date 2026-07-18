@@ -38,46 +38,81 @@ function getAccessToken(): string | null {
 }
 
 function setTokens(accessToken: string, refreshToken: string) {
+  if (typeof window === "undefined") return;
   localStorage.setItem("access_token", accessToken);
   localStorage.setItem("refresh_token", refreshToken);
 }
 
 function clearTokens() {
+  if (typeof window === "undefined") return;
   localStorage.removeItem("access_token");
   localStorage.removeItem("refresh_token");
 }
 
+const AUTH_NO_REFRESH_PATHS = new Set([
+  "/api/v1/auth/login",
+  "/api/v1/auth/register",
+  "/api/v1/auth/refresh",
+  "/api/v1/auth/change-password",
+  "/api/v1/auth/reset-password",
+  "/api/v1/auth/forgot-password",
+]);
+
+const PUBLIC_AUTH_PATHS = new Set([
+  "/api/v1/auth/login",
+  "/api/v1/auth/register",
+  "/api/v1/auth/refresh",
+  "/api/v1/auth/forgot-password",
+  "/api/v1/auth/reset-password",
+]);
+
+let refreshPromise: Promise<string | null> | null = null;
+
 async function refreshAccessToken(): Promise<string | null> {
-  const refreshToken = localStorage.getItem("refresh_token");
-  if (!refreshToken) return null;
+  if (refreshPromise) return refreshPromise;
 
-  // ── MOCK MODE ──
-  if (isMockMode) {
-    const data = await mockApiFetch<{ access_token: string; refresh_token: string }>(
-      "POST", "/api/v1/auth/refresh", JSON.stringify({ refresh_token: refreshToken }),
-    );
-    setTokens(data.access_token, data.refresh_token);
-    return data.access_token;
-  }
-  // ── END MOCK MODE ──
+  refreshPromise = (async (): Promise<string | null> => {
+    if (typeof window === "undefined") return null;
+    const refreshToken = localStorage.getItem("refresh_token");
+    if (!refreshToken) return null;
 
-  try {
-    const res = await fetch(`${API_URL}/api/v1/auth/refresh`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refresh_token: refreshToken }),
-    });
-    if (!res.ok) {
+    // ── MOCK MODE ──
+    if (isMockMode) {
+      try {
+        const data = await mockApiFetch<{ access_token: string; refresh_token: string }>(
+          "POST", "/api/v1/auth/refresh", JSON.stringify({ refresh_token: refreshToken }),
+        );
+        setTokens(data.access_token, data.refresh_token);
+        return data.access_token;
+      } catch {
+        clearTokens();
+        return null;
+      }
+    }
+    // ── END MOCK MODE ──
+
+    try {
+      const res = await fetch(`${API_URL}/api/v1/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      });
+      if (!res.ok) {
+        clearTokens();
+        return null;
+      }
+      const data = await res.json();
+      setTokens(data.access_token, data.refresh_token);
+      return data.access_token;
+    } catch {
       clearTokens();
       return null;
     }
-    const data = await res.json();
-    setTokens(data.access_token, data.refresh_token);
-    return data.access_token;
-  } catch {
-    clearTokens();
-    return null;
-  }
+  })().finally(() => {
+    refreshPromise = null;
+  });
+
+  return refreshPromise;
 }
 
 async function apiFetch<T = unknown>(
@@ -89,7 +124,10 @@ async function apiFetch<T = unknown>(
   let url = path;
   if (params) {
     const searchParams = new URLSearchParams(params);
-    url += `?${searchParams.toString()}`;
+    const qs = searchParams.toString();
+    if (qs) {
+      url += (url.includes("?") ? "&" : "?") + qs;
+    }
   }
 
   // ── MOCK MODE: short-circuit real fetch ──
@@ -99,6 +137,9 @@ async function apiFetch<T = unknown>(
   // ── END MOCK MODE ──
 
   const fullUrl = `${API_URL}${url}`;
+  const cleanPath = path.split("?")[0];
+  const isPublicAuth = PUBLIC_AUTH_PATHS.has(cleanPath);
+  const skipRefresh = AUTH_NO_REFRESH_PATHS.has(cleanPath);
 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -109,14 +150,14 @@ async function apiFetch<T = unknown>(
     ),
   };
 
-  const token = getAccessToken();
+  const token = isPublicAuth ? null : getAccessToken();
   if (token) {
     headers["Authorization"] = `Bearer ${token}`;
   }
 
   let res = await fetch(fullUrl, { ...rest, headers });
 
-  if (res.status === 401 && token) {
+  if (res.status === 401 && token && !skipRefresh) {
     const newToken = await refreshAccessToken();
     if (newToken) {
       headers["Authorization"] = `Bearer ${newToken}`;

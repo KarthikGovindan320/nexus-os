@@ -92,11 +92,11 @@ class NexusDB extends Dexie {
     super("nexusos");
 
     this.version(1).stores({
-      pages: "id, workspace_id, parent_id, [workspace_id+is_deleted], [workspace_id+is_favorite], updated_at, dirty",
-      tasks: "id, workspace_id, status, assignee_id, [workspace_id+status], updated_at, dirty",
-      notifications: "id, workspace_id, [workspace_id+read], created_at",
+      pages: "id, workspace_id, parent_id, updated_at",
+      tasks: "id, workspace_id, status, assignee_id, [workspace_id+status], updated_at",
+      notifications: "id, workspace_id, created_at",
       aiMessages: "id, conversation_id, created_at",
-      operations: "++id, workspace_id, [entity_type+entity_id], timestamp, synced",
+      operations: "++id, workspace_id, [entity_type+entity_id], timestamp",
       pendingSync: "++id, workspace_id, [entity_type+entity_id], created_at",
     });
   }
