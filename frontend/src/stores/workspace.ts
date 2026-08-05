@@ -49,6 +49,7 @@ interface WorkspaceState {
   toggleSidebar: () => void;
   toggleAiPanel: () => void;
   toggleCommandPalette: () => void;
+  reset: () => void;
 }
 
 let _fetchingWorkspaces = false;
@@ -101,4 +102,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
   toggleAiPanel: () => set((s) => ({ aiPanelOpen: !s.aiPanelOpen })),
   toggleCommandPalette: () => set((s) => ({ commandPaletteOpen: !s.commandPaletteOpen })),
+  reset: () =>
+    set({
+      workspaces: [],
+      current: null,
+      members: [],
+      pageTree: [],
+      unreadCount: 0,
+      aiPanelOpen: false,
+      commandPaletteOpen: false,
+    }),
 }));

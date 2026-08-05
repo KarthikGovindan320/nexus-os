@@ -1,9 +1,11 @@
 import { create } from "zustand";
 import { api } from "@/lib/api";
+import { useWorkspaceStore } from "@/stores/workspace";
 
 interface UndoAction {
   id: string;
   eventId?: string;
+  workspaceId?: string;
   label: string;
   timestamp: number;
   localUndo?: () => void;
@@ -14,6 +16,7 @@ interface UndoState {
   push: (action: Omit<UndoAction, "id" | "timestamp">) => void;
   undo: (id: string) => Promise<void>;
   dismiss: (id: string) => void;
+  clear: () => void;
 }
 
 let _counter = 0;
@@ -23,7 +26,8 @@ export const useUndoStore = create<UndoState>((set, get) => ({
 
   push: (action) => {
     const id = `undo-${++_counter}`;
-    const entry: UndoAction = { ...action, id, timestamp: Date.now() };
+    const workspaceId = action.workspaceId ?? useWorkspaceStore.getState().current?.id;
+    const entry: UndoAction = { ...action, workspaceId, id, timestamp: Date.now() };
     set((s) => ({ actions: [...s.actions.slice(-9), entry] }));
 
     setTimeout(() => {
@@ -41,7 +45,7 @@ export const useUndoStore = create<UndoState>((set, get) => ({
     }
 
     if (action.eventId) {
-      const wsId = window.location.pathname.split("/")[1];
+      const wsId = action.workspaceId ?? useWorkspaceStore.getState().current?.id;
       if (wsId) {
         await api.post(`/api/v1/workspaces/${wsId}/activity/${action.eventId}/undo`).catch(() => {});
       }
@@ -50,5 +54,9 @@ export const useUndoStore = create<UndoState>((set, get) => ({
 
   dismiss: (id) => {
     set((s) => ({ actions: s.actions.filter((a) => a.id !== id) }));
+  },
+
+  clear: () => {
+    set({ actions: [] });
   },
 }));

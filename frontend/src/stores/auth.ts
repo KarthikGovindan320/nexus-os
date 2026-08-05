@@ -1,5 +1,8 @@
 import { create } from "zustand";
 import { api, ApiError } from "@/lib/api";
+import { wsClient } from "@/lib/ws";
+import { useWorkspaceStore } from "@/stores/workspace";
+import { useUndoStore } from "@/stores/undo";
 
 interface User {
   id: string;
@@ -55,7 +58,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   logout: async () => {
-    const refreshToken = localStorage.getItem("refresh_token");
+    const refreshToken =
+      typeof window !== "undefined" ? localStorage.getItem("refresh_token") : null;
     if (refreshToken) {
       try {
         await api.post("/api/v1/auth/logout", { refresh_token: refreshToken });
@@ -64,6 +68,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       }
     }
     api.clearTokens();
+    wsClient.disconnect();
+    useWorkspaceStore.getState().reset();
+    useUndoStore.getState().clear();
     set({ user: null, isAuthenticated: false, isLoading: false });
   },
 
