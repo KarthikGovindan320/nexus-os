@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from "react";
 import Link from "next/link";
 import { api } from "@/lib/api";
+import { isMockMode } from "@/lib/mock";
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
@@ -44,9 +45,15 @@ export default function ForgotPasswordPage() {
           <p style={{ fontSize: "13.5px", color: "var(--text-secondary)", margin: "0 0 6px" }}>
             If an account exists for <strong style={{ color: "var(--text-primary)" }}>{email}</strong>, we sent reset instructions.
           </p>
-          <Link href="/reset-password" className="auth-submit text-center no-underline" style={{ textDecoration: "none" }}>
-            Open reset link &rarr;
-          </Link>
+          {isMockMode && (
+            <Link
+              href="/reset-password?token=mock-reset-token"
+              className="auth-submit text-center no-underline"
+              style={{ textDecoration: "none" }}
+            >
+              Open reset link &rarr;
+            </Link>
+          )}
           <Link href="/login" className="auth-secondary">
             Back to sign in
           </Link>

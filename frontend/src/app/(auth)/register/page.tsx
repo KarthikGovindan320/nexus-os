@@ -23,10 +23,12 @@ function useUsernameCheck(username: string) {
       return;
     }
     setStatus({ checking: true });
+    let cancelled = false;
     const t = setTimeout(() => {
       api
         .get<{ available: boolean }>("/api/v1/auth/check-username", { username })
         .then((res) => {
+          if (cancelled) return;
           setStatus(
             res.available
               ? { ok: true, msg: "Available" }
@@ -34,10 +36,14 @@ function useUsernameCheck(username: string) {
           );
         })
         .catch(() => {
-          setStatus({ ok: true, msg: "Available" });
+          if (cancelled) return;
+          setStatus({ ok: false, msg: "Could not verify availability" });
         });
     }, 450);
-    return () => clearTimeout(t);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
   }, [username]);
 
   return status;
@@ -90,7 +96,7 @@ export default function RegisterPage() {
     if (!name.trim()) { setErr("Enter your name."); return; }
     if (!usernameStatus?.ok) { setErr("Pick an available username."); return; }
     if (!email.includes("@")) { setErr("Enter a valid email."); return; }
-    if (strength.score < 3) { setErr("Use at least 8 chars with upper, lower, digit, and symbol."); return; }
+    if (password.length < 8 || strength.score < 3) { setErr("Use at least 8 chars with upper, lower, digit, and symbol."); return; }
     if (password !== confirm) { setErr("Passwords don't match."); return; }
     if (!agree) { setErr("You must accept the Terms and Privacy Policy."); return; }
 

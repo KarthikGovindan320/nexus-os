@@ -2,21 +2,52 @@
 
 import { Suspense, useState, type FormEvent } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import Link from "next/link";
 import { api, ApiError } from "@/lib/api";
 
 function ResetPasswordForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const token = searchParams.get("token") || "";
+  const token = (searchParams.get("token") || "").trim();
 
   const [pw, setPw] = useState("");
   const [confirm, setConfirm] = useState("");
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
+  if (!token) {
+    return (
+      <div
+        className="flex flex-col"
+        style={{
+          background: "var(--bg-surface)",
+          border: "1px solid var(--border-subtle)",
+          borderRadius: "var(--r-lg)",
+          padding: "30px 28px",
+          boxShadow: "var(--shadow-lg)",
+          gap: 14,
+        }}
+      >
+        <h1 className="font-heading" style={{ fontSize: 24, fontWeight: 600, letterSpacing: "-0.02em", margin: 0 }}>
+          Invalid reset link.
+        </h1>
+        <p style={{ fontSize: "13.5px", color: "var(--text-secondary)", margin: "0 0 6px" }}>
+          This password reset link is missing a valid token or has expired. Please request a new one.
+        </p>
+        <Link href="/forgot-password" className="auth-submit text-center no-underline" style={{ textDecoration: "none" }}>
+          Request a new reset link
+        </Link>
+        <Link href="/login" className="auth-secondary">
+          Back to sign in
+        </Link>
+      </div>
+    );
+  }
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setErr(null);
+    if (!token) { setErr("Invalid or missing reset token."); return; }
     if (pw.length < 8) { setErr("Use at least 8 characters."); return; }
     if (pw !== confirm) { setErr("Passwords don't match."); return; }
 
