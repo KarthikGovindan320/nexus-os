@@ -20,6 +20,23 @@ import {
   Redo,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { toast } from "sonner";
+
+export function isSafeUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("/")) return !trimmed.startsWith("//");
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      parsed.protocol === "http:" ||
+      parsed.protocol === "https:" ||
+      parsed.protocol === "mailto:"
+    );
+  } catch {
+    return false;
+  }
+}
 
 interface ToolbarProps {
   editor: Editor;
@@ -54,8 +71,27 @@ export function EditorToolbar({ editor, workspaceId }: ToolbarProps) {
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || !workspaceId) return;
-    if (!file.type.startsWith("image/")) return;
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
+
+    const fallbackToBase64 = () => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === "string") {
+          editor.chain().focus().setImage({ src: reader.result }).run();
+        }
+      };
+      reader.readAsDataURL(file);
+    };
+
+    if (!workspaceId) {
+      fallbackToBase64();
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      return;
+    }
 
     const formData = new FormData();
     formData.append("file", file);
@@ -71,13 +107,7 @@ export function EditorToolbar({ editor, workspaceId }: ToolbarProps) {
         throw new Error("No URL returned");
       }
     } catch {
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === "string") {
-          editor.chain().focus().setImage({ src: reader.result }).run();
-        }
-      };
-      reader.readAsDataURL(file);
+      fallbackToBase64();
     }
 
     if (fileInputRef.current) fileInputRef.current.value = "";
@@ -167,7 +197,12 @@ export function EditorToolbar({ editor, workspaceId }: ToolbarProps) {
             editor.chain().focus().unsetLink().run();
           } else {
             const url = window.prompt("URL");
-            if (url) editor.chain().focus().setLink({ href: url }).run();
+            if (!url) return;
+            if (!isSafeUrl(url)) {
+              toast.error("Invalid URL. Only http:, https:, mailto:, or relative / paths are allowed.");
+              return;
+            }
+            editor.chain().focus().setLink({ href: url.trim() }).run();
           }
         }}
         title="Link"

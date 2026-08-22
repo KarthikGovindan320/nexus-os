@@ -18,7 +18,8 @@ import { common, createLowlight } from "lowlight";
 import * as Y from "yjs";
 import { useEffect, useMemo, useRef } from "react";
 import type { AnyExtension } from "@tiptap/react";
-import { EditorToolbar } from "./editor-toolbar";
+import { EditorToolbar, isSafeUrl } from "./editor-toolbar";
+import { toast } from "sonner";
 
 const lowlight = createLowlight(common);
 
@@ -44,6 +45,8 @@ export function TiptapEditor({
   workspaceId,
 }: TiptapEditorProps) {
   const initialContent = useRef(content);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
 
   const extensions = useMemo(() => {
     const exts: AnyExtension[] = [
@@ -88,6 +91,7 @@ export function TiptapEditor({
   }, [ydoc, provider, userName, userColor]);
 
   const editor = useEditor({
+    immediatelyRender: false,
     extensions,
     content: ydoc ? undefined : initialContent.current,
     editable,
@@ -97,9 +101,13 @@ export function TiptapEditor({
       },
     },
     onUpdate: ({ editor: ed }) => {
-      onChange?.(ed.getHTML());
+      onChangeRef.current?.(ed.getHTML());
     },
   });
+
+  useEffect(() => {
+    editor?.setEditable(editable);
+  }, [editor, editable]);
 
   useEffect(() => {
     if (editor && !ydoc && content !== undefined && content !== editor.getHTML()) {
@@ -111,7 +119,7 @@ export function TiptapEditor({
 
   return (
     <div className="tiptap-wrap">
-      <EditorToolbar editor={editor} workspaceId={workspaceId} />
+      {editable && <EditorToolbar editor={editor} workspaceId={workspaceId} />}
       <BubbleMenu
         editor={editor}
         tippyOptions={{ duration: 150, placement: "top" }}
@@ -145,7 +153,12 @@ export function TiptapEditor({
         <button
           onClick={() => {
             const url = window.prompt("URL");
-            if (url) editor.chain().focus().setLink({ href: url }).run();
+            if (!url) return;
+            if (!isSafeUrl(url)) {
+              toast.error("Invalid URL. Only http:, https:, mailto:, or relative / paths are allowed.");
+              return;
+            }
+            editor.chain().focus().setLink({ href: url.trim() }).run();
           }}
           className={editor.isActive("link") ? "active" : ""}
         >
