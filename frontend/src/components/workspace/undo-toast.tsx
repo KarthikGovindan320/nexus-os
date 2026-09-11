@@ -12,6 +12,14 @@ export function UndoToasts() {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "z" && !e.shiftKey) {
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (target.closest("input, textarea, select, [contenteditable='true']") ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
         const latest = useUndoStore.getState().actions;
         if (latest.length > 0) {
           e.preventDefault();
@@ -30,8 +38,7 @@ export function UndoToasts() {
       style={{
         position: "fixed",
         bottom: 20,
-        left: "50%",
-        transform: "translateX(-50%)",
+        left: 20,
         zIndex: 9999,
         display: "flex",
         flexDirection: "column",

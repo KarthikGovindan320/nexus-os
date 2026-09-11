@@ -2,13 +2,14 @@
 
 import { useState, useCallback, useRef, useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { Search, FileText, CheckSquare, ArrowRight } from "lucide-react";
+import { Search, FileText, CheckSquare, Scale, ArrowRight } from "lucide-react";
 import { api } from "@/lib/api";
 import { useWorkspaceStore, type PageTreeItem } from "@/stores/workspace";
 
 interface SearchResult {
   entity_type: string;
-  entity_id: string;
+  id?: string;
+  entity_id?: string;
   title: string;
   snippet: string;
   rank: number;
@@ -27,6 +28,7 @@ export function CommandPalette() {
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const searchSeqRef = useRef(0);
 
   const flatPages = pageTree.flatMap(function flatten(p: PageTreeItem): PageTreeItem[] {
     return [p, ...p.children.flatMap(flatten)];
@@ -38,8 +40,18 @@ export function CommandPalette() {
       setResults([]);
       setSelectedIdx(0);
       setTimeout(() => inputRef.current?.focus(), 50);
+    } else {
+      if (timer.current) clearTimeout(timer.current);
+      searchSeqRef.current += 1;
+      setLoading(false);
     }
   }, [commandPaletteOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (timer.current) clearTimeout(timer.current);
+    };
+  }, []);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -57,19 +69,27 @@ export function CommandPalette() {
 
   const doSearch = useCallback(
     (q: string) => {
+      const seq = ++searchSeqRef.current;
       if (!q.trim()) {
         setResults([]);
+        setLoading(false);
         return;
       }
       setLoading(true);
       api
         .get<SearchResult[]>(`/api/v1/workspaces/${workspaceId}/search`, { q: q.trim() })
         .then((data) => {
+          if (seq !== searchSeqRef.current) return;
           setResults(data || []);
           setSelectedIdx(0);
         })
-        .catch(() => setResults([]))
-        .finally(() => setLoading(false));
+        .catch(() => {
+          if (seq !== searchSeqRef.current) return;
+          setResults([]);
+        })
+        .finally(() => {
+          if (seq === searchSeqRef.current) setLoading(false);
+        });
     },
     [workspaceId],
   );
@@ -81,11 +101,14 @@ export function CommandPalette() {
   };
 
   const navigate = (result: SearchResult) => {
+    const entityId = result.id ?? result.entity_id;
     toggleCommandPalette();
-    if (result.entity_type === "page") {
-      router.push(`/${workspaceId}/pages/${result.entity_id}`);
+    if (result.entity_type === "page" && entityId) {
+      router.push(`/${workspaceId}/pages/${entityId}`);
     } else if (result.entity_type === "task") {
       router.push(`/${workspaceId}/tasks`);
+    } else if (result.entity_type === "decision") {
+      router.push(`/${workspaceId}/decisions`);
     }
   };
 
@@ -101,7 +124,7 @@ export function CommandPalette() {
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
-      setSelectedIdx((i) => Math.min(i + 1, displayItems.length - 1));
+      setSelectedIdx((i) => Math.max(0, Math.min(i + 1, displayItems.length - 1)));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setSelectedIdx((i) => Math.max(i - 1, 0));
@@ -204,9 +227,10 @@ export function CommandPalette() {
           {displayItems.map((item, idx) => {
             if (item.type === "result") {
               const r = item.data as SearchResult;
+              const entityId = r.id ?? r.entity_id ?? String(idx);
               return (
                 <button
-                  key={`${r.entity_type}-${r.entity_id}`}
+                  key={`${r.entity_type}-${entityId}`}
                   className="sb-item"
                   data-active={idx === selectedIdx || undefined}
                   onClick={() => navigate(r)}
@@ -219,7 +243,13 @@ export function CommandPalette() {
                   }}
                 >
                   <span className="sb-icon" style={{ color: "var(--text-secondary)" }}>
-                    {r.entity_type === "page" ? <FileText size={15} /> : <CheckSquare size={15} />}
+                    {r.entity_type === "page" ? (
+                      <FileText size={15} />
+                    ) : r.entity_type === "decision" ? (
+                      <Scale size={15} />
+                    ) : (
+                      <CheckSquare size={15} />
+                    )}
                   </span>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontSize: 13, fontWeight: 500 }}>{r.title}</div>
