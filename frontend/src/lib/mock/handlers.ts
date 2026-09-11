@@ -58,6 +58,7 @@ interface PageTreeNode {
 
 interface MockState {
   users: Record<string, MockUser>;
+  passwords: Map<string, string>;
   workspaces: MockWorkspace[];
   members: MockMember[];
   pages: MockPage[];
@@ -89,6 +90,7 @@ function createFreshState(): MockState {
     users: Object.fromEntries(
       Object.entries(MOCK_USERS).map(([k, v]) => [k, { ...v }]),
     ),
+    passwords: new Map(Object.values(MOCK_USERS).map((u) => [u.id, "password123"])),
     workspaces: createInitialWorkspaces(),
     members: createInitialMembers(),
     pages: createInitialPages(),
@@ -183,8 +185,14 @@ function recordActivity(
   });
 }
 
-function buildPageTree(): PageTreeNode[] {
-  const active = state.pages.filter((p) => !p.is_deleted);
+function resolveWorkspaceId(paramId: string): string {
+  const ws = state.workspaces.find((w) => w.id === paramId || w.slug === paramId);
+  return ws ? ws.id : paramId;
+}
+
+function buildPageTree(workspaceId?: string): PageTreeNode[] {
+  const wsId = workspaceId ? resolveWorkspaceId(workspaceId) : null;
+  const active = state.pages.filter((p) => !p.is_deleted && (!wsId || p.workspace_id === wsId));
   const byId = new Map<string, PageTreeNode>();
   for (const p of active) {
     byId.set(p.id, {
@@ -217,13 +225,27 @@ function stripHtml(html: string): string {
   return html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 }
 
-function generateAssistantReply(prompt: string): string {
+function generateAssistantReply(prompt: string, workspaceId?: string): string {
   const q = prompt.toLowerCase();
-  const activePages = state.pages.filter((p) => !p.is_deleted);
-  const openTasks = state.tasks.filter((t) => t.status !== "done" && t.status !== "cancelled");
+  const wsId = workspaceId ? resolveWorkspaceId(workspaceId) : null;
+  const activePages = state.pages.filter((p) => !p.is_deleted && (!wsId || p.workspace_id === wsId));
+  const wsTasks = state.tasks.filter((t) => !wsId || t.workspace_id === wsId);
+  const wsDecisions = state.decisions.filter((d) => !wsId || d.workspace_id === wsId);
+  const wsMeetings = state.meetings.filter((m) => !wsId || m.workspace_id === wsId);
+  const openTasks = wsTasks.filter((t) => t.status !== "done" && t.status !== "cancelled");
   const overdueTasks = openTasks.filter(
     (t) => t.due_date && new Date(t.due_date) < new Date(new Date().toDateString()),
   );
+
+  const matchedPage = activePages.find((p) => {
+    const titleLower = p.title.toLowerCase().trim();
+    return titleLower.length >= 3 && q.includes(titleLower);
+  });
+  if (matchedPage) {
+    const plain = stripHtml(matchedPage.content_text);
+    const excerpt = plain.length > 420 ? `${plain.slice(0, 420).trim()}…` : plain;
+    return `Here is a summary of ${matchedPage.icon_emoji || "📄"} **${matchedPage.title}**:\n\n${excerpt || "This page does not have any content yet."}`;
+  }
 
   if (q.includes("task") || q.includes("overdue") || q.includes("sprint") || q.includes("priority")) {
     const lines = openTasks
@@ -233,14 +255,14 @@ function generateAssistantReply(prompt: string): string {
   }
 
   if (q.includes("decision") || q.includes("architecture")) {
-    const lines = state.decisions
+    const lines = wsDecisions
       .slice(0, 4)
       .map((d) => `- **${d.title}** (*${d.status}*): ${d.summary}`);
     return `Here are the recorded decisions in your workspace:\n\n${lines.join("\n")}`;
   }
 
   if (q.includes("meeting") || q.includes("transcript") || q.includes("action")) {
-    const lines = state.meetings
+    const lines = wsMeetings
       .slice(0, 3)
       .map((m) => `- **${m.title}** (${m.mode} · ${m.status}, ${m.action_items.length} action items)`);
     return `Recent meetings in **Acme Engineering**:\n\n${lines.join("\n")}\n\nOpen **Q2 AI Agents & Transcription Kickoff** to inspect a diarized transcript and convert action items into tasks.`;
@@ -251,7 +273,7 @@ function generateAssistantReply(prompt: string): string {
     return `Your workspace currently contains **${activePages.length} active pages**:\n\n${lines.join("\n")}\n\nAsk me about any specific doc, task backlog, decision, or meeting.`;
   }
 
-  return `I reviewed your **Acme Engineering** workspace (**${activePages.length} pages**, **${openTasks.length} open tasks**, **${state.decisions.length} decisions**, and **${state.meetings.length} meetings**).\n\nRegarding *"${prompt.slice(0, 90)}"*: in this interactive Demo Mode, responses are synthesized locally from your live session state. Try asking me to summarize **tasks**, **decisions**, **meetings**, or **pages** — or connect a local Ollama instance or Claude Code when running the full Go backend!`;
+  return `I reviewed your **Acme Engineering** workspace (**${activePages.length} pages**, **${openTasks.length} open tasks**, **${wsDecisions.length} decisions**, and **${wsMeetings.length} meetings**).\n\nRegarding *"${prompt.slice(0, 90)}"*: in this interactive Demo Mode, responses are synthesized locally from your live session state. Try asking me to summarize **tasks**, **decisions**, **meetings**, or **pages** — or connect a local Ollama instance or Claude Code when running the full Go backend!`;
 }
 
 function matchPath(pattern: string, path: string): Record<string, string> | null {
@@ -297,7 +319,8 @@ const routes: Route[] = [
       const user = Object.values(state.users).find(
         (u) => u.email.toLowerCase() === identifier || u.username.toLowerCase() === identifier,
       );
-      if (!user || body?.password !== "password123") {
+      const expectedPassword = user ? (state.passwords.get(user.id) ?? "password123") : null;
+      if (!user || body?.password !== expectedPassword) {
         throw { status: 401, message: "Incorrect email or password. Please try again." };
       }
       currentUser = user;
@@ -323,6 +346,7 @@ const routes: Route[] = [
         avatar_color: "#6C63FF",
       };
       state.users[newUser.username] = newUser;
+      state.passwords.set(newUser.id, String(body?.password || "password123"));
       currentUser = newUser;
       return { user: newUser, ...makeTokens(newUser) };
     },
@@ -330,9 +354,21 @@ const routes: Route[] = [
   {
     method: "POST",
     pattern: "/api/v1/auth/refresh",
-    handler: () => {
-      const user = resolveCurrentUser();
+    handler: (body) => {
+      let user: MockUser | null = null;
+      const refreshToken = typeof body?.refresh_token === "string" ? body.refresh_token : "";
+      if (refreshToken.startsWith(REFRESH_PREFIX)) {
+        const rest = refreshToken.slice(REFRESH_PREFIX.length);
+        user =
+          Object.values(state.users).find(
+            (u) => rest === u.id || rest.startsWith(`${u.id}-`),
+          ) || null;
+      }
+      if (!user) {
+        user = resolveCurrentUser();
+      }
       if (!user) throw { status: 401, message: "Invalid refresh token." };
+      currentUser = user;
       return makeTokens(user);
     },
   },
@@ -359,15 +395,24 @@ const routes: Route[] = [
     handler: (body) => {
       const user = resolveCurrentUser();
       if (!user) throw { status: 401, message: "Not authenticated." };
-      const updated = { ...user, ...body };
+      const updated: MockUser = {
+        ...user,
+        ...(body?.display_name !== undefined ? { display_name: body.display_name } : {}),
+        ...(body?.username !== undefined ? { username: body.username } : {}),
+        ...(body?.avatar_url !== undefined ? { avatar_url: body.avatar_url } : {}),
+        ...(body?.avatar_color !== undefined ? { avatar_color: body.avatar_color } : {}),
+      };
       currentUser = updated;
       for (const [k, u] of Object.entries(state.users)) {
         if (u.id === user.id) state.users[k] = updated;
       }
-      const member = state.members.find((m) => m.user_id === user.id);
-      if (member) {
-        if (body?.display_name) member.display_name = body.display_name;
-        if (body?.username) member.username = body.username;
+      for (const member of state.members) {
+        if (member.user_id === user.id) {
+          if (body?.display_name !== undefined) member.display_name = body.display_name;
+          if (body?.username !== undefined) member.username = body.username;
+          if (body?.avatar_url !== undefined) member.avatar_url = body.avatar_url;
+          if (body?.avatar_color !== undefined) member.avatar_color = body.avatar_color;
+        }
       }
       return updated;
     },
@@ -385,12 +430,24 @@ const routes: Route[] = [
   {
     method: "POST",
     pattern: "/api/v1/auth/change-password",
-    handler: () => ({ message: "Password changed." }),
+    handler: (body) => {
+      const user = resolveCurrentUser();
+      if (user && body?.new_password) {
+        state.passwords.set(user.id, String(body.new_password));
+      }
+      return { message: "Password changed." };
+    },
   },
   {
     method: "PUT",
     pattern: "/api/v1/auth/change-password",
-    handler: () => ({ message: "Password changed." }),
+    handler: (body) => {
+      const user = resolveCurrentUser();
+      if (user && body?.new_password) {
+        state.passwords.set(user.id, String(body.new_password));
+      }
+      return { message: "Password changed." };
+    },
   },
 
   // ── Workspaces & Members ──
@@ -485,34 +542,38 @@ const routes: Route[] = [
   {
     method: "GET",
     pattern: "/api/v1/workspaces/:workspaceId/pages/tree",
-    handler: () => buildPageTree(),
+    handler: (_body, params) => buildPageTree(params.workspaceId),
   },
   {
     method: "GET",
     pattern: "/api/v1/workspaces/:workspaceId/pages/trash",
-    handler: () =>
-      state.pages
-        .filter((p) => p.is_deleted)
+    handler: (_body, params) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
+      return state.pages
+        .filter((p) => p.is_deleted && p.workspace_id === wsId)
         .map((p) => ({
           id: p.id,
           title: p.title,
           icon_emoji: p.icon_emoji,
           deleted_at: p.deleted_at,
-        })),
+        }));
+    },
   },
   {
     method: "DELETE",
     pattern: "/api/v1/workspaces/:workspaceId/pages/trash",
-    handler: () => {
-      state.pages = state.pages.filter((p) => !p.is_deleted);
+    handler: (_body, params) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
+      state.pages = state.pages.filter((p) => !(p.is_deleted && p.workspace_id === wsId));
       return { emptied: true };
     },
   },
   {
     method: "GET",
     pattern: "/api/v1/workspaces/:workspaceId/pages",
-    handler: () => {
-      const active = state.pages.filter((p) => !p.is_deleted);
+    handler: (_body, params) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
+      const active = state.pages.filter((p) => !p.is_deleted && p.workspace_id === wsId);
       return { data: active, total: active.length, page: 1, per_page: 50 };
     },
   },
@@ -520,17 +581,18 @@ const routes: Route[] = [
     method: "POST",
     pattern: "/api/v1/workspaces/:workspaceId/pages",
     handler: (body, params) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
       const now = new Date().toISOString();
       const page: MockPage = {
         id: nextId("p"),
-        workspace_id: params.workspaceId,
+        workspace_id: wsId,
         title: body?.title || "Untitled",
         icon_emoji: body?.icon_emoji ?? "📄",
         parent_page_id: body?.parent_page_id || null,
         sort_order: state.pages.length,
         is_favorited: false,
         content_type: "doc",
-        cover_image_url: null,
+        cover_image_url: body?.cover_image_url ?? null,
         content_text: body?.content_text || "",
         is_deleted: false,
         deleted_at: null,
@@ -538,7 +600,7 @@ const routes: Route[] = [
         updated_at: now,
       };
       state.pages.push(page);
-      recordActivity(params.workspaceId, "create", "page", page.id, page.title);
+      recordActivity(wsId, "create", "page", page.id, page.title);
       return page;
     },
   },
@@ -612,18 +674,22 @@ const routes: Route[] = [
   {
     method: "GET",
     pattern: "/api/v1/workspaces/:workspaceId/tasks",
-    handler: () => state.tasks,
+    handler: (_body, params) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
+      return state.tasks.filter((t) => t.workspace_id === wsId);
+    },
   },
   {
     method: "POST",
     pattern: "/api/v1/workspaces/:workspaceId/tasks",
     handler: (body, params) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
       const now = new Date().toISOString();
       const assigneeId = body?.assignee_user_id ?? body?.assignee_id ?? null;
       const member = assigneeId ? state.members.find((m) => m.user_id === assigneeId) : null;
       const task: MockTask = {
         id: nextId("t"),
-        workspace_id: params.workspaceId,
+        workspace_id: wsId,
         title: body?.title || "Untitled task",
         description: body?.description ?? null,
         status: body?.status || "todo",
@@ -639,7 +705,7 @@ const routes: Route[] = [
         updated_at: now,
       };
       state.tasks.push(task);
-      recordActivity(params.workspaceId, "create", "task", task.id, task.title);
+      recordActivity(wsId, "create", "task", task.id, task.title);
       return task;
     },
   },
@@ -707,18 +773,37 @@ const routes: Route[] = [
   {
     method: "GET",
     pattern: "/api/v1/workspaces/:workspaceId/notifications",
-    handler: () => ({
-      data: state.notifications,
-      total_count: state.notifications.length,
-      page: 1,
-      per_page: 50,
-    }),
+    handler: (_body, params) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
+      const items = state.notifications.filter((n) => n.workspace_id === wsId);
+      return {
+        data: items,
+        total_count: items.length,
+        page: 1,
+        per_page: 50,
+      };
+    },
+  },
+  {
+    method: "PUT",
+    pattern: "/api/v1/workspaces/:workspaceId/notifications/:notificationId/read",
+    handler: (_body, params) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
+      const n = state.notifications.find(
+        (x) => x.id === params.notificationId && x.workspace_id === wsId,
+      );
+      if (n) n.is_read = true;
+      return { message: "notification marked as read" };
+    },
   },
   {
     method: "POST",
     pattern: "/api/v1/workspaces/:workspaceId/notifications/:notificationId/read",
     handler: (_body, params) => {
-      const n = state.notifications.find((x) => x.id === params.notificationId);
+      const wsId = resolveWorkspaceId(params.workspaceId);
+      const n = state.notifications.find(
+        (x) => x.id === params.notificationId && x.workspace_id === wsId,
+      );
       if (n) n.is_read = true;
       return { message: "notification marked as read" };
     },
@@ -726,9 +811,10 @@ const routes: Route[] = [
   {
     method: "POST",
     pattern: "/api/v1/workspaces/:workspaceId/notifications/read-all",
-    handler: () => {
+    handler: (_body, params) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
       state.notifications.forEach((n) => {
-        n.is_read = true;
+        if (n.workspace_id === wsId) n.is_read = true;
       });
       return { message: "all notifications marked as read" };
     },
@@ -738,10 +824,12 @@ const routes: Route[] = [
   {
     method: "GET",
     pattern: "/api/v1/workspaces/:workspaceId/search",
-    handler: (_body, _params, query) => {
+    handler: (_body, params, query) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
       const q = (query.get("q") || "").trim().toLowerCase();
       if (!q) return [];
       const results: {
+        id: string;
         entity_type: string;
         entity_id: string;
         title: string;
@@ -749,10 +837,11 @@ const routes: Route[] = [
         rank: number;
       }[] = [];
 
-      for (const p of state.pages.filter((x) => !x.is_deleted)) {
+      for (const p of state.pages.filter((x) => !x.is_deleted && x.workspace_id === wsId)) {
         const plain = stripHtml(p.content_text);
         if (p.title.toLowerCase().includes(q) || plain.toLowerCase().includes(q)) {
           results.push({
+            id: p.id,
             entity_type: "page",
             entity_id: p.id,
             title: p.title,
@@ -761,7 +850,7 @@ const routes: Route[] = [
           });
         }
       }
-      for (const t of state.tasks) {
+      for (const t of state.tasks.filter((x) => x.workspace_id === wsId)) {
         const desc = t.description || "";
         if (
           t.title.toLowerCase().includes(q) ||
@@ -769,6 +858,7 @@ const routes: Route[] = [
           t.labels.some((l) => l.toLowerCase().includes(q))
         ) {
           results.push({
+            id: t.id,
             entity_type: "task",
             entity_id: t.id,
             title: t.title,
@@ -777,9 +867,10 @@ const routes: Route[] = [
           });
         }
       }
-      for (const d of state.decisions) {
+      for (const d of state.decisions.filter((x) => x.workspace_id === wsId)) {
         if (d.title.toLowerCase().includes(q) || d.summary.toLowerCase().includes(q)) {
           results.push({
+            id: d.id,
             entity_type: "decision",
             entity_id: d.id,
             title: d.title,
@@ -796,21 +887,24 @@ const routes: Route[] = [
   {
     method: "GET",
     pattern: "/api/v1/workspaces/:workspaceId/decisions",
-    handler: (_body, _params, query) => {
+    handler: (_body, params, query) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
       const status = query.get("status");
+      const scoped = state.decisions.filter((d) => d.workspace_id === wsId);
       return status && status !== "all"
-        ? state.decisions.filter((d) => d.status === status)
-        : state.decisions;
+        ? scoped.filter((d) => d.status === status)
+        : scoped;
     },
   },
   {
     method: "POST",
     pattern: "/api/v1/workspaces/:workspaceId/decisions",
     handler: (body, params) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
       const now = new Date().toISOString();
       const decision: MockDecision = {
         id: nextId("dec"),
-        workspace_id: params.workspaceId,
+        workspace_id: wsId,
         title: String(body?.title || "Untitled Decision"),
         summary: String(body?.summary || ""),
         rationale: body?.rationale ?? null,
@@ -820,7 +914,7 @@ const routes: Route[] = [
         created_at: now,
       };
       state.decisions.unshift(decision);
-      recordActivity(params.workspaceId, "create", "decision", decision.id, decision.title);
+      recordActivity(wsId, "create", "decision", decision.id, decision.title);
       return decision;
     },
   },
@@ -850,23 +944,28 @@ const routes: Route[] = [
   {
     method: "GET",
     pattern: "/api/v1/workspaces/:workspaceId/meetings",
-    handler: () =>
-      state.meetings.map((m) => ({
-        ...m,
-        participant_count: m.participant_ids.length,
-      })),
+    handler: (_body, params) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
+      return state.meetings
+        .filter((m) => m.workspace_id === wsId)
+        .map((m) => ({
+          ...m,
+          participant_count: m.participant_ids.length,
+        }));
+    },
   },
   {
     method: "POST",
     pattern: "/api/v1/workspaces/:workspaceId/meetings",
     handler: (body, params) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
       const now = new Date().toISOString();
       const participantIds: string[] = Array.isArray(body?.participant_ids)
         ? body.participant_ids
         : [resolveCurrentUser()?.id || "u-001"];
       const meeting: MockMeeting = {
         id: nextId("mt"),
-        workspace_id: params.workspaceId,
+        workspace_id: wsId,
         title: String(body?.title || "Untitled Meeting"),
         description: body?.description ?? null,
         mode: body?.mode || "general",
@@ -886,7 +985,7 @@ const routes: Route[] = [
         created_at: now,
       };
       state.meetings.unshift(meeting);
-      recordActivity(params.workspaceId, "create", "meeting", meeting.id, meeting.title);
+      recordActivity(wsId, "create", "meeting", meeting.id, meeting.title);
       return { ...meeting, participant_count: meeting.participant_ids.length };
     },
   },
@@ -983,6 +1082,7 @@ const routes: Route[] = [
     method: "POST",
     pattern: "/api/v1/workspaces/:workspaceId/meetings/:meetingId/convert-action-item",
     handler: (body, params) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
       const meeting = state.meetings.find((m) => m.id === params.meetingId);
       if (!meeting) throw { status: 404, message: "Meeting not found" };
       const now = new Date().toISOString();
@@ -990,7 +1090,7 @@ const routes: Route[] = [
       const member = assigneeId ? state.members.find((m) => m.user_id === assigneeId) : null;
       const task: MockTask = {
         id: nextId("t"),
-        workspace_id: params.workspaceId,
+        workspace_id: wsId,
         title: String(body?.title || "Meeting action item"),
         description: `Converted from meeting "${meeting.title}"`,
         status: "todo",
@@ -1008,7 +1108,7 @@ const routes: Route[] = [
       state.tasks.push(task);
       const item = meeting.action_items.find((a) => a.id === body?.action_item_id);
       if (item) item.converted_task_id = task.id;
-      recordActivity(params.workspaceId, "create", "task", task.id, task.title);
+      recordActivity(wsId, "create", "task", task.id, task.title);
       return task;
     },
   },
@@ -1170,16 +1270,20 @@ const routes: Route[] = [
   {
     method: "GET",
     pattern: "/api/v1/workspaces/:workspaceId/agents",
-    handler: () => state.agents,
+    handler: (_body, params) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
+      return state.agents.filter((a) => a.workspace_id === wsId);
+    },
   },
   {
     method: "POST",
     pattern: "/api/v1/workspaces/:workspaceId/agents",
     handler: (body, params) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
       const now = new Date().toISOString();
       const agent: MockAgent = {
         id: nextId("ag"),
-        workspace_id: params.workspaceId,
+        workspace_id: wsId,
         name: String(body?.name || "New Agent"),
         agent_type: body?.agent_type || "assistant",
         description: body?.description ?? null,
@@ -1261,16 +1365,20 @@ const routes: Route[] = [
   {
     method: "GET",
     pattern: "/api/v1/workspaces/:workspaceId/workflows",
-    handler: () => state.workflows,
+    handler: (_body, params) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
+      return state.workflows.filter((w) => w.workspace_id === wsId);
+    },
   },
   {
     method: "POST",
     pattern: "/api/v1/workspaces/:workspaceId/workflows",
     handler: (body, params) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
       const now = new Date().toISOString();
       const wf: MockWorkflow = {
         id: nextId("wf"),
-        workspace_id: params.workspaceId,
+        workspace_id: wsId,
         title: String(body?.title || "Untitled Workflow"),
         description: body?.description ?? null,
         workflow_type: "automation",
@@ -1290,7 +1398,7 @@ const routes: Route[] = [
         updated_at: now,
       };
       state.workflows.unshift(wf);
-      recordActivity(params.workspaceId, "create", "workflow", wf.id, wf.title);
+      recordActivity(wsId, "create", "workflow", wf.id, wf.title);
       return wf;
     },
   },
@@ -1388,16 +1496,20 @@ const routes: Route[] = [
   {
     method: "GET",
     pattern: "/api/v1/workspaces/:workspaceId/whiteboards",
-    handler: () => state.whiteboards,
+    handler: (_body, params) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
+      return state.whiteboards.filter((b) => b.workspace_id === wsId);
+    },
   },
   {
     method: "POST",
     pattern: "/api/v1/workspaces/:workspaceId/whiteboards",
     handler: (body, params) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
       const now = new Date().toISOString();
       const wb: MockWhiteboard = {
         id: nextId("wb"),
-        workspace_id: params.workspaceId,
+        workspace_id: wsId,
         title: String(body?.title || "Untitled whiteboard"),
         thumbnail_url: null,
         crdt_state: JSON.stringify({ stickies: [], shapes: [] }),
@@ -1405,7 +1517,7 @@ const routes: Route[] = [
         updated_at: now,
       };
       state.whiteboards.unshift(wb);
-      recordActivity(params.workspaceId, "create", "whiteboard", wb.id, wb.title);
+      recordActivity(wsId, "create", "whiteboard", wb.id, wb.title);
       return wb;
     },
   },
@@ -1451,16 +1563,20 @@ const routes: Route[] = [
   {
     method: "GET",
     pattern: "/api/v1/workspaces/:workspaceId/ai/conversations",
-    handler: () => state.conversations,
+    handler: (_body, params) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
+      return state.conversations.filter((c) => c.workspace_id === wsId);
+    },
   },
   {
     method: "POST",
     pattern: "/api/v1/workspaces/:workspaceId/ai/conversations",
     handler: (body, params) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
       const now = new Date().toISOString();
       const conv: MockConversation = {
         id: nextId("conv"),
-        workspace_id: params.workspaceId,
+        workspace_id: wsId,
         title: body?.title || "New conversation",
         created_at: now,
         updated_at: now,
@@ -1504,7 +1620,7 @@ const routes: Route[] = [
         id: nextId("msg"),
         conversation_id: params.convId,
         role: "assistant",
-        content: generateAssistantReply(content),
+        content: generateAssistantReply(content, params.workspaceId),
         created_at: new Date().toISOString(),
       };
       state.aiMessages.push(userMsg, assistantMsg);
@@ -1550,14 +1666,16 @@ const routes: Route[] = [
   {
     method: "GET",
     pattern: "/api/v1/workspaces/:workspaceId/health-dashboard",
-    handler: () => {
-      const activePages = state.pages.filter((p) => !p.is_deleted);
+    handler: (_body, params) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
+      const activePages = state.pages.filter((p) => !p.is_deleted && p.workspace_id === wsId);
+      const wsTasks = state.tasks.filter((t) => t.workspace_id === wsId);
       const thirtyDaysAgo = Date.now() - 30 * 86400000;
       const stalePages = activePages.filter(
         (p) => new Date(p.updated_at).getTime() < thirtyDaysAgo,
       ).length;
       const todayStart = new Date(new Date().toDateString()).getTime();
-      const overdueTasks = state.tasks.filter(
+      const overdueTasks = wsTasks.filter(
         (t) =>
           t.status !== "done" &&
           t.status !== "cancelled" &&
@@ -1566,7 +1684,7 @@ const routes: Route[] = [
       ).length;
       return {
         total_pages: activePages.length,
-        total_tasks: state.tasks.length,
+        total_tasks: wsTasks.length,
         stale_pages: stalePages,
         overdue_tasks: overdueTasks,
         computed_live: true,
@@ -1576,11 +1694,13 @@ const routes: Route[] = [
   {
     method: "GET",
     pattern: "/api/v1/workspaces/:workspaceId/activity",
-    handler: (_body, _params, query) => {
+    handler: (_body, params, query) => {
+      const wsId = resolveWorkspaceId(params.workspaceId);
       const perPage = Number(query.get("per_page") || 50);
+      const scoped = state.activity.filter((a) => a.workspace_id === wsId);
       return {
-        data: state.activity.slice(0, perPage),
-        total_count: state.activity.length,
+        data: scoped.slice(0, perPage),
+        total_count: scoped.length,
         page: 1,
         per_page: perPage,
       };
