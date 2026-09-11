@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useParams, useRouter, usePathname } from "next/navigation";
+import { toast } from "sonner";
 import {
   Home,
   Search,
@@ -31,9 +32,13 @@ import { api } from "@/lib/api";
 
 const navItems = [
   { id: "home", label: "Home", icon: Home },
-  { id: "search", label: "Search", icon: Search, kbd: "⌘K" },
+  { id: "search", label: "Search", icon: Search },
   { id: "inbox", label: "Inbox", icon: Inbox },
 ] as const;
+
+function flattenPageTree(items: PageTreeItem[]): PageTreeItem[] {
+  return items.flatMap((p) => [p, ...flattenPageTree(p.children)]);
+}
 
 const secondaryNav = [
   { id: "tasks", label: "Tasks", icon: CheckSquare },
@@ -106,22 +111,35 @@ function PageTreeNode({
         setOpen(true);
         if (current) fetchPageTree(current.id);
         router.push(`/${workspaceId}/pages/${page.id}`);
+      })
+      .catch(() => {
+        toast.error("Failed to create sub-page.");
       });
   };
 
   const deletePage = () => {
     setMenuOpen(false);
-    api.delete(`/api/v1/workspaces/${workspaceId}/pages/${item.id}`).then(() => {
-      if (current) fetchPageTree(current.id);
-      if (isActive) router.push(`/${workspaceId}/pages`);
-    });
+    api
+      .delete(`/api/v1/workspaces/${workspaceId}/pages/${item.id}`)
+      .then(() => {
+        if (current) fetchPageTree(current.id);
+        if (isActive) router.push(`/${workspaceId}/pages`);
+      })
+      .catch(() => {
+        toast.error("Failed to delete page.");
+      });
   };
 
   const toggleFavorite = () => {
     setMenuOpen(false);
-    api.post(`/api/v1/workspaces/${workspaceId}/pages/${item.id}/favorite`).then(() => {
-      if (current) fetchPageTree(current.id);
-    });
+    api
+      .post(`/api/v1/workspaces/${workspaceId}/pages/${item.id}/favorite`)
+      .then(() => {
+        if (current) fetchPageTree(current.id);
+      })
+      .catch(() => {
+        toast.error("Failed to update favorite status.");
+      });
   };
 
   return (
@@ -216,8 +234,17 @@ export function Sidebar() {
   const { current, pageTree, unreadCount } = useWorkspaceStore();
   const [userMenuOpen, setUserMenuOpen] = useState(false);
 
-  const favorites = pageTree.filter((p) => p.is_favorited);
+  const favorites = flattenPageTree(pageTree).filter((p) => p.is_favorited);
   const topLevel = pageTree.filter((p) => !p.parent_page_id);
+
+  useEffect(() => {
+    if (!userMenuOpen) return;
+    const handler = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setUserMenuOpen(false);
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [userMenuOpen]);
 
   const activeNav = pathname.split("/")[2] || "home";
 
@@ -235,7 +262,7 @@ export function Sidebar() {
 
         <button className="sb-search" onClick={() => useWorkspaceStore.getState().toggleCommandPalette()}>
           <Search size={14} />
-          <span>Search</span>
+          <span>Quick Search</span>
           <span className="kbd">⌘K</span>
         </button>
       </div>
@@ -252,7 +279,6 @@ export function Sidebar() {
                 label={item.label}
                 active={activeNav === item.id}
                 badge={item.id === "inbox" && unreadCount > 0 ? unreadCount : undefined}
-                kbd={"kbd" in item ? item.kbd : undefined}
                 onClick={() => {
                   if (item.id === "search") {
                     useWorkspaceStore.getState().toggleCommandPalette();
@@ -332,6 +358,7 @@ export function Sidebar() {
         <SidebarItem
           icon={Trash2}
           label="Trash"
+          active={activeNav === "trash"}
           onClick={() => router.push(`/${workspaceId}/trash`)}
         />
 

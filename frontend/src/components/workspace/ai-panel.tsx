@@ -61,15 +61,23 @@ export function AiPanel() {
   const modelsFetched = useRef(false);
 
   useEffect(() => {
-    if (!aiPanelOpen || modelsFetched.current) return;
-    modelsFetched.current = true;
+    setConversationId(null);
+    setMessages([]);
+    setConversations([]);
+    setUploadedFiles([]);
+    modelsFetched.current = false;
+  }, [workspaceId]);
+
+  useEffect(() => {
+    if (!aiPanelOpen || modelsFetched.current || !workspaceId) return;
     api
       .get<{ models: string[]; default_model: string }>(
         `/api/v1/workspaces/${workspaceId}/ai/models`
       )
       .then((res) => {
+        modelsFetched.current = true;
         setAvailableModels(res.models || []);
-        if (!model) setModel(res.default_model || (res.models?.[0] ?? ""));
+        setModel((prev) => prev || res.default_model || (res.models?.[0] ?? ""));
       })
       .catch(() => {});
   }, [aiPanelOpen, workspaceId]);
@@ -98,13 +106,18 @@ export function AiPanel() {
         setMessages(msgs || []);
         setConversationId(convId);
         setView("chat");
+      } catch {
+        setMessages([]);
+        return;
+      }
 
+      try {
         const files = await api.get<UploadedFile[]>(
           `/api/v1/workspaces/${workspaceId}/ai/conversations/${convId}/files`
         );
         setUploadedFiles(files || []);
       } catch {
-        setMessages([]);
+        setUploadedFiles([]);
       }
     },
     [workspaceId]
@@ -139,13 +152,21 @@ export function AiPanel() {
 
   const uploadFile = useCallback(
     async (file: File) => {
-      if (!conversationId) return;
       setUploading(true);
       try {
+        let convId = conversationId;
+        if (!convId) {
+          const conv = await api.post<Conversation>(
+            `/api/v1/workspaces/${workspaceId}/ai/conversations`,
+            { title: `File: ${file.name.slice(0, 60)}` }
+          );
+          convId = conv.id;
+          setConversationId(convId);
+        }
         const formData = new FormData();
         formData.append("file", file);
         const result = await api.upload<UploadedFile>(
-          `/api/v1/workspaces/${workspaceId}/ai/conversations/${conversationId}/files`,
+          `/api/v1/workspaces/${workspaceId}/ai/conversations/${convId}/files`,
           formData
         );
         setUploadedFiles((prev) => [...prev, result]);
@@ -490,18 +511,7 @@ export function AiPanel() {
               />
               <button
                 className="ai-upload-btn"
-                onClick={async () => {
-                  if (!conversationId) {
-                    const conv = await api.post<Conversation>(
-                      `/api/v1/workspaces/${workspaceId}/ai/conversations`,
-                      { title: "File upload" }
-                    );
-                    setConversationId(conv.id);
-                    setTimeout(() => fileInputRef.current?.click(), 100);
-                  } else {
-                    fileInputRef.current?.click();
-                  }
-                }}
+                onClick={() => fileInputRef.current?.click()}
                 disabled={uploading}
                 title="Upload a file to this conversation"
                 style={{

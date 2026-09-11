@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { useParams, usePathname, useRouter } from "next/navigation";
 import {
   ChevronRight,
@@ -14,7 +14,9 @@ import {
   FileText,
   Download,
   Check,
+  PanelLeft,
 } from "lucide-react";
+import { toast } from "sonner";
 import { useWorkspaceStore, type PageTreeItem } from "@/stores/workspace";
 import { api } from "@/lib/api";
 import { isMockMode } from "@/lib/mock";
@@ -39,7 +41,7 @@ function Breadcrumbs() {
     crumbs.push({ label: section });
   }
 
-  if (segments[1] === "pages" && segments[2]) {
+  if (segments[1] === "pages" && segments[2] && segments[2] !== "new") {
     const allPages = flattenTree(pageTree);
     const page = allPages.find((p) => p.id === segments[2]);
     if (page) {
@@ -48,11 +50,17 @@ function Breadcrumbs() {
   }
 
   return (
-    <div className="crumbs">
+    <div className="crumbs min-w-0 overflow-hidden">
       {crumbs.map((crumb, i) => (
-        <span key={i} className="flex items-center gap-1.5">
-          {i > 0 && <ChevronRight size={12} className="crumb-sep" />}
-          <span className={`crumb ${i === crumbs.length - 1 ? "last" : ""}`}>
+        <span
+          key={i}
+          className={`flex items-center gap-1.5 ${i === crumbs.length - 1 ? "min-w-0" : "shrink-0"}`}
+        >
+          {i > 0 && <ChevronRight size={12} className="crumb-sep shrink-0" />}
+          <span
+            className={`crumb ${i === crumbs.length - 1 ? "last min-w-0 truncate" : "shrink-0"}`}
+            title={crumb.label}
+          >
             {crumb.label}
           </span>
         </span>
@@ -86,10 +94,19 @@ export function Topbar() {
   const pathname = usePathname();
   const router = useRouter();
   const workspaceId = params.workspaceId as string;
-  const { toggleAiPanel, aiPanelOpen, pageTree, current, fetchPageTree } = useWorkspaceStore();
+  const {
+    toggleAiPanel,
+    toggleSidebar,
+    sidebarCollapsed,
+    aiPanelOpen,
+    pageTree,
+    current,
+    fetchPageTree,
+  } = useWorkspaceStore();
 
   const segments = pathname.split("/").filter(Boolean);
-  const pageId = segments[1] === "pages" && segments[2] ? segments[2] : null;
+  const pageId =
+    segments[1] === "pages" && segments[2] && segments[2] !== "new" ? segments[2] : null;
 
   const allPages = flattenTree(pageTree);
   const currentPage = pageId ? allPages.find((p) => p.id === pageId) : null;
@@ -98,43 +115,86 @@ export function Topbar() {
   const [copied, setCopied] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
 
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && moreOpen) {
+        setMoreOpen(false);
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
+        e.preventDefault();
+        toggleSidebar();
+      }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [moreOpen, toggleSidebar]);
+
   const toggleFavorite = () => {
     if (!pageId) return;
     api
       .post(`/api/v1/workspaces/${workspaceId}/pages/${pageId}/favorite`)
       .then(() => {
         if (current) fetchPageTree(current.id);
+      })
+      .catch(() => {
+        toast.error("Failed to update favorite status.");
       });
   };
 
   const handleShare = useCallback(() => {
     const url = window.location.href;
-    navigator.clipboard.writeText(url).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    });
+    navigator.clipboard
+      .writeText(url)
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      })
+      .catch(() => {
+        toast.error("Failed to copy link to clipboard.");
+      });
   }, []);
 
   const handleDuplicate = useCallback(() => {
     if (!pageId || !currentPage) return;
     setMoreOpen(false);
     api
-      .post<{ id: string }>(`/api/v1/workspaces/${workspaceId}/pages`, {
-        title: `${currentPage.title || "Untitled"} (copy)`,
-      })
+      .get<{
+        title?: string;
+        content_text?: string;
+        icon_emoji?: string | null;
+        parent_page_id?: string | null;
+        cover_image_url?: string | null;
+      }>(`/api/v1/workspaces/${workspaceId}/pages/${pageId}`)
+      .then((fullPage) =>
+        api.post<{ id: string }>(`/api/v1/workspaces/${workspaceId}/pages`, {
+          title: `${fullPage.title || currentPage.title || "Untitled"} (copy)`,
+          content_text: fullPage.content_text ?? "",
+          icon_emoji: fullPage.icon_emoji ?? currentPage.icon_emoji,
+          parent_page_id: fullPage.parent_page_id ?? currentPage.parent_page_id,
+          cover_image_url: fullPage.cover_image_url ?? null,
+        }),
+      )
       .then((page) => {
         if (current) fetchPageTree(current.id);
         router.push(`/${workspaceId}/pages/${page.id}`);
+      })
+      .catch(() => {
+        toast.error("Failed to duplicate page.");
       });
   }, [pageId, currentPage, workspaceId, current, fetchPageTree, router]);
 
   const handleDelete = useCallback(() => {
     if (!pageId) return;
     setMoreOpen(false);
-    api.delete(`/api/v1/workspaces/${workspaceId}/pages/${pageId}`).then(() => {
-      if (current) fetchPageTree(current.id);
-      router.push(`/${workspaceId}/pages`);
-    });
+    api
+      .delete(`/api/v1/workspaces/${workspaceId}/pages/${pageId}`)
+      .then(() => {
+        if (current) fetchPageTree(current.id);
+        router.push(`/${workspaceId}/pages`);
+      })
+      .catch(() => {
+        toast.error("Failed to delete page.");
+      });
   }, [pageId, workspaceId, current, fetchPageTree, router]);
 
   const handleExportText = useCallback(() => {
@@ -152,9 +212,18 @@ export function Topbar() {
 
   return (
     <header className="topbar">
+      <button
+        className="tb-btn icon shrink-0"
+        onClick={toggleSidebar}
+        title={sidebarCollapsed ? "Expand sidebar (⌘\\)" : "Collapse sidebar (⌘\\)"}
+        aria-label="Toggle sidebar"
+      >
+        <PanelLeft size={15} />
+      </button>
+
       <Breadcrumbs />
 
-      <div className="tb-right">
+      <div className="tb-right shrink-0">
         {isMockMode && (
           <span
             title="Interactive demo — changes stay local in this session"
@@ -237,7 +306,10 @@ export function Topbar() {
                   <button
                     className="sb-item"
                     style={{ padding: "6px 10px", fontSize: "12.5px", width: "100%" }}
-                    onClick={handleShare}
+                    onClick={() => {
+                      setMoreOpen(false);
+                      handleShare();
+                    }}
                   >
                     <Copy size={13} />
                     <span className="sb-label">Copy link</span>
